@@ -40,15 +40,15 @@ type clusterState struct {
 // Hub holds the desired state of every keda-external cluster and serves it to KEDA. One Hub is
 // shared by all clusters of the process.
 type Hub struct {
-	mu        sync.Mutex
-	clusters  map[string]*clusterState
-	changed   chan struct{} // closed and replaced on every state change
-	match     string
-	keepalive time.Duration
+	mu         sync.Mutex
+	clusters   map[string]*clusterState
+	changed    chan struct{} // closed and replaced on every state change
+	match      string
+	keepalive  time.Duration
 	maxStreams int
 	total      int
-	done      chan struct{}
-	closeOnce sync.Once
+	done       chan struct{}
+	closeOnce  sync.Once
 
 	pb.UnimplementedExternalScalerServer
 }
@@ -61,12 +61,12 @@ func Shared() *Hub { return shared }
 // NewHub returns an empty Hub.
 func NewHub() *Hub {
 	return &Hub{
-		clusters:  map[string]*clusterState{},
-		changed:   make(chan struct{}),
-		match:     DefaultAddressMatch,
-		keepalive: defaultKeepalive,
+		clusters:   map[string]*clusterState{},
+		changed:    make(chan struct{}),
+		match:      DefaultAddressMatch,
+		keepalive:  defaultKeepalive,
 		maxStreams: DefaultMaxStreams,
-		done:      make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 }
 

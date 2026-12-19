@@ -1,8 +1,8 @@
 package config
 
 import (
-	"strings"
 	"slices"
+	"strings"
 	"testing"
 )
 
