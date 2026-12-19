@@ -9,9 +9,19 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
 const componentName = "http"
+
+// Connection limits. The write timeout leaves room for a stop-all across several clusters.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	writeTimeout      = 2 * time.Minute
+	idleTimeout       = 60 * time.Second
+	maxHeaderBytes    = 64 << 10
+)
 
 // Server wraps net/http.Server to satisfy server.Lifecycle.
 //
@@ -39,8 +49,13 @@ func New(port int, metricsHandler http.Handler, stopAllHandler, nightlyStopHandl
 	mux.Handle("/api/v1/reservations", reservationsHandler)
 	mux.Handle("/api/v1/reservations/", reservationsHandler)
 	s.server = &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: mux,
+		Addr:              fmt.Sprintf(":%d", port),
+		Handler:           mux,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	return s
 }
