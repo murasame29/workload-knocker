@@ -197,13 +197,13 @@ jobs:
           }
           expect_cronjob 0
           expect_cronjob 0 --set mode=full
-          expect_cronjob 1 --set mode=full --set nightlyStop.enabled=true
-          expect_cronjob 1 --set mode=scheduled-stop --set nightlyStop.enabled=true
+          expect_cronjob 1 --set mode=full --set nightlyStop.enabled=true --set nightlyStop.tokenSecret.name=nightly
+          expect_cronjob 1 --set mode=scheduled-stop --set nightlyStop.enabled=true --set nightlyStop.tokenSecret.name=nightly
           expect_cronjob 0 --set mode=off
-          render --set mode=scheduled-stop --set nightlyStop.enabled=true \
+          render --set mode=scheduled-stop --set nightlyStop.enabled=true --set nightlyStop.tokenSecret.name=nightly \
             | grep --fixed-strings --quiet 'value: "scheduled-stop"'
-          render --set nightlyStop.enabled=true \
-            | grep --fixed-strings --quiet '/api/v1/stop-all'
+          render --set nightlyStop.enabled=true --set nightlyStop.tokenSecret.name=nightly \
+            | grep --fixed-strings --quiet '/api/v1/nightly-stop'
           reject() {
             if render "$@" > /dev/null 2>&1; then
               echo "accepted invalid values: $*" >&2; exit 1
@@ -212,7 +212,8 @@ jobs:
           reject --set mode=scheduled-stop
           reject --set mode=off --set nightlyStop.enabled=true
           reject --set mode=bad
-          reject --set nightlyStop.enabled=true --set-string api.tokenSecret.name=
+          reject --set nightlyStop.enabled=true --set-string nightlyStop.tokenSecret.name=
+          reject --set nightlyStop.enabled=true --set nightlyStop.tokenSecret.name=same --set nightlyStop.tokenSecret.key=api-token --set api.tokenSecret.name=same
           no_token="$(render --set-string api.tokenSecret.name=)"
           if grep --fixed-strings --quiet 'name: API_TOKEN' <<< "${no_token}"; then
             echo 'API_TOKEN rendered without api.tokenSecret.name' >&2; exit 1
