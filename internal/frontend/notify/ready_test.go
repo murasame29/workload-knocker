@@ -17,6 +17,8 @@ func TestRenderReady(t *testing.T) {
 		{"conditional stop time", "Connect{{if .StopAt}} (until {{.StopAt}}){{end}}", "Connect (until 22:00 JST)"},
 		{"trimmed", "  hello \n", "hello"},
 		{"empty template", "", ""},
+		{"slack special mentions", "<!channel> <!here> <@U123> <#C1> {{.Name}}", "‹!channel› ‹!here› ‹@\u200bU123› ‹#C1› terraria"},
+		{"link and everyone", "<https://x.example|go> @everyone", "‹https://x.example|go› @\u200beveryone"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
