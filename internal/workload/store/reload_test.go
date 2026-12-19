@@ -89,7 +89,7 @@ func TestReload_AddsCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(res.Added, []string{"b"}) || len(res.Removed)+len(res.Changed)+len(res.Kept) != 0 {
+	if !slices.Equal(res.Added, []string{"b"}) || len(res.Removed)+len(res.Changed) != 0 {
 		t.Errorf("result = %+v, want only b added", res)
 	}
 	if after, _ := ms.storeFor("a"); after != before {
@@ -171,7 +171,7 @@ func TestReload_RenamedClusterDropsOldNameSeries(t *testing.T) {
 	}
 }
 
-func TestReload_ChangedClusterBootstrapFailureKeepsOldStore(t *testing.T) {
+func TestReload_ChangedClusterBootstrapFailureAbortsTheReload(t *testing.T) {
 	t.Parallel()
 
 	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
@@ -180,12 +180,12 @@ func TestReload_ChangedClusterBootstrapFailureKeepsOldStore(t *testing.T) {
 
 	changed := testCluster("a")
 	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
-	res, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), fb.factory())
-	if err != nil {
-		t.Fatal(err)
+	next := newFakeRegistry(t, changed)
+	if _, err := ms.Reload(context.Background(), next, fb.factory()); err == nil {
+		t.Fatal("Reload succeeded although the changed backend could not bootstrap")
 	}
-	if !slices.Equal(res.Kept, []string{"a"}) || len(res.Changed) != 0 {
-		t.Errorf("result = %+v, want a kept", res)
+	if got, _ := regOf(ms).ByEnv("a"); got.SameBackend(changed) {
+		t.Error("the registry must keep describing the old backend")
 	}
 	if after, _ := ms.storeFor("a"); after != before {
 		t.Error("old store must be kept when the new one cannot bootstrap")
@@ -308,4 +308,9 @@ func TestReload_ExplicitDefaultActuatorKeepsStores(t *testing.T) {
 	if !res.Empty() || len(fb.builds) != 0 {
 		t.Errorf("result = %+v builds = %v, want no store churn", res, fb.builds)
 	}
+}
+
+func regOf(ms *MultiStore) *config.Config {
+	reg, _ := ms.snapshot()
+	return reg
 }

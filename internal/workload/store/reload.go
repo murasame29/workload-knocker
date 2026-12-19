@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/murasame29/workload-knocker/internal/config"
@@ -16,13 +17,11 @@ type ReloadResult struct {
 	Added   []string
 	Removed []string
 	Changed []string
-	// Kept are changed clusters whose new connection failed to bootstrap; their old store stays.
-	Kept []string
 }
 
 // Empty reports whether the reload changed no cluster.
 func (r ReloadResult) Empty() bool {
-	return len(r.Added)+len(r.Removed)+len(r.Changed)+len(r.Kept) == 0
+	return len(r.Added)+len(r.Removed)+len(r.Changed) == 0
 }
 
 type builtStore struct {
@@ -35,7 +34,7 @@ type builtStore struct {
 // Reload swaps in next: it builds and bootstraps stores for added or changed clusters, then
 // replaces the registry and store set atomically. In-flight calls finish on the old set.
 // Like at startup, an added cluster whose initial sync fails is kept with reachable=0 and recovers
-// on the next Reconcile; a changed cluster that fails keeps its old store.
+// on the next Reconcile; a changed cluster that fails aborts the reload and the caller retries it.
 func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build ClusterFactory) (ReloadResult, error) {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -71,6 +70,7 @@ func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build Clus
 		}
 	}
 	var swapped []builtStore
+	var kept []string
 	for _, b := range built {
 		_, existed := oldStores[b.env]
 		switch {
@@ -78,9 +78,9 @@ func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build Clus
 			stores[b.env] = b.cs
 			swapped = append(swapped, b)
 		case existed:
-			res.Kept = append(res.Kept, b.env)
+			kept = append(kept, b.env)
 			res.Changed = slices.DeleteFunc(res.Changed, func(e string) bool { return e == b.env })
-			slog.Warn("cluster reload failed, keeping the previous connection", slog.String("cluster.env", b.env), slog.String("error.message", errors.Join(b.err, b.bootErr).Error()), slog.String("operation", "reload"))
+			slog.Warn("cluster reload failed, aborting the reload", slog.String("cluster.env", b.env), slog.String("error.message", errors.Join(b.err, b.bootErr).Error()), slog.String("operation", "reload"))
 		case b.err == nil:
 			stores[b.env] = b.cs
 			m.setReachable(next, b.env, 0)
@@ -90,6 +90,10 @@ func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build Clus
 			m.setReachable(next, b.env, 0)
 			slog.Warn("added cluster could not be initialized", slog.String("cluster.env", b.env), slog.String("error.message", b.err.Error()), slog.String("operation", "reload"))
 		}
+	}
+	if len(kept) > 0 {
+		slices.Sort(kept)
+		return ReloadResult{}, fmt.Errorf("multi-store: reload aborted because the new backend of cluster %s failed to bootstrap; the previous registry stays active", strings.Join(kept, ", "))
 	}
 	if len(stores) == 0 {
 		return ReloadResult{}, fmt.Errorf("multi-store: no cluster store is available after reload")
@@ -112,7 +116,6 @@ func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build Clus
 	slices.Sort(res.Added)
 	slices.Sort(res.Removed)
 	slices.Sort(res.Changed)
-	slices.Sort(res.Kept)
 	return res, nil
 }
 

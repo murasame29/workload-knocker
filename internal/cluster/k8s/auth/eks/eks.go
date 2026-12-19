@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,9 +50,9 @@ type Provider struct {
 	gen     tokenGenerator
 
 	mu         sync.Mutex
-	descCache  map[string]describeCacheEntry // key = config.Cluster.Env
+	descCache  map[string]describeCacheEntry // key = describeKey(cluster)
 	descTTL    time.Duration
-	descFlight singleflight.Group // prevents thundering herd on describe (key = c.Env)
+	descFlight singleflight.Group // prevents thundering herd on describe (key = describeKey(cluster))
 }
 
 // New builds an IRSA-based EKS Provider.
@@ -113,11 +114,18 @@ func (p *Provider) awsConfigForCluster(c config.Cluster) aws.Config {
 	return cfg
 }
 
+// describeKey identifies the backend a DescribeCluster result belongs to, so changing the cluster
+// name, region or role of an env never reuses the endpoint and CA of the previous one.
+func describeKey(c config.Cluster) string {
+	return strings.Join([]string{c.Env, c.Name, c.Provider.EKS.Region, c.Provider.EKS.AssumeRoleArn}, "\x00")
+}
+
 // describe caches eks:DescribeCluster results for 5 minutes.
 // On a miss, singleflight collapses parallel calls for the same cluster into one.
 func (p *Provider) describe(ctx context.Context, c config.Cluster) (string, []byte, error) {
+	key := describeKey(c)
 	p.mu.Lock()
-	if entry, ok := p.descCache[c.Env]; ok && time.Now().Before(entry.expires) {
+	if entry, ok := p.descCache[key]; ok && time.Now().Before(entry.expires) {
 		p.mu.Unlock()
 		return entry.endpoint, entry.caData, nil
 	}
@@ -127,10 +135,10 @@ func (p *Provider) describe(ctx context.Context, c config.Cluster) (string, []by
 		endpoint string
 		caData   []byte
 	}
-	v, err, _ := p.descFlight.Do(c.Env, func() (any, error) {
+	v, err, _ := p.descFlight.Do(key, func() (any, error) {
 		// Re-check the cache inside the flight (a prior flight may have written it)
 		p.mu.Lock()
-		if entry, ok := p.descCache[c.Env]; ok && time.Now().Before(entry.expires) {
+		if entry, ok := p.descCache[key]; ok && time.Now().Before(entry.expires) {
 			p.mu.Unlock()
 			return descResult{endpoint: entry.endpoint, caData: entry.caData}, nil
 		}
@@ -156,7 +164,7 @@ func (p *Provider) describe(ctx context.Context, c config.Cluster) (string, []by
 		}
 
 		p.mu.Lock()
-		p.descCache[c.Env] = describeCacheEntry{
+		p.descCache[key] = describeCacheEntry{
 			endpoint: endpoint,
 			caData:   caData,
 			expires:  time.Now().Add(p.descTTL),
