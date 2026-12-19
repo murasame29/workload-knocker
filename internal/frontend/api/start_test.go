@@ -126,3 +126,51 @@ func TestStartHandler_ForbiddenDoesNotRevealExistence(t *testing.T) {
 		t.Errorf("existing=%+v missing=%+v, want identical forbidden handling", existing, missing)
 	}
 }
+
+func TestStartHandler_DeniedCallerGetsUniform403(t *testing.T) {
+	t.Parallel()
+
+	store := &startStore{}
+	h := NewStartHandler(store, &fakeMetrics{}, apiPolicy(t, startTeamOnly), runlimit.Defaults{})
+	for _, body := range []string{
+		`{"env":"nope","namespace":"other","workloads":["ok"]}`,
+		`{"env":"stg","namespace":"other","workloads":["ok"],"duration":"1h"}`,
+	} {
+		if rec, _ := postStart(t, h, body); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status=%d, want 403", body, rec.Code)
+		}
+	}
+}
+
+func TestStartHandler_BodyLimits(t *testing.T) {
+	t.Parallel()
+
+	h := NewStartHandler(&startStore{}, &fakeMetrics{}, allowAll{}, runlimit.Defaults{})
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/start", strings.NewReader(body)))
+		return rec.Code
+	}
+	huge := `{"env":"stg","namespace":"ns","workloads":["ok"],"user":"` + strings.Repeat("a", maxBodyBytes) + `"}`
+	if got := post(huge); got != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized: %d, want 413", got)
+	}
+	if got := post(`{"env":"stg","namespace":"ns","workloads":["ok"]} {}`); got != http.StatusBadRequest {
+		t.Errorf("trailing data: %d, want 400", got)
+	}
+	many := `["` + strings.Join(make([]string, maxWorkloadsPerRequest+2), `","`) + `"]`
+	if got := post(`{"env":"stg","namespace":"ns","workloads":` + many + `}`); got != http.StatusBadRequest {
+		t.Errorf("too many: %d, want 400", got)
+	}
+}
+
+func TestStartHandler_DuplicateNamesStartOnce(t *testing.T) {
+	t.Parallel()
+
+	store := &startStore{}
+	h := NewStartHandler(store, &fakeMetrics{}, allowAll{}, runlimit.Defaults{})
+	_, resp := postStart(t, h, `{"env":"stg","namespace":"ns","workloads":["ok","ok","ok"]}`)
+	if !slices.Equal(resp.Started, []string{"ok"}) || !slices.Equal(store.started, []string{"ok"}) {
+		t.Errorf("started=%v store=%v, want one start", resp.Started, store.started)
+	}
+}

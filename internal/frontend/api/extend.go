@@ -70,10 +70,15 @@ func (h *ExtendHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req extendRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("invalid request body: %v", err), http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
+	names, ok := normalizeNames(req.Workloads)
+	if !ok {
+		http.Error(w, "too many workloads", http.StatusBadRequest)
+		return
+	}
+	req.Workloads = names
 	switch {
 	case req.Env == "":
 		http.Error(w, "env is required", http.StatusBadRequest)

@@ -430,6 +430,12 @@ func TestCancel_CreatorOrStopPermission(t *testing.T) {
 	if got := e.svc.Visible(context.Background(), bob, "stg"); len(got) != 0 {
 		t.Errorf("bob sees %v", got)
 	}
+	if got, err := e.svc.ListFor(context.Background(), bob, "stg"); err != nil || len(got) != 0 {
+		t.Errorf("bob ListFor = %v, %v; want none", got, err)
+	}
+	if got, err := e.svc.ListFor(context.Background(), alice, "stg"); err != nil || len(got) != 2 {
+		t.Errorf("alice ListFor = %v, %v; want 2", got, err)
+	}
 	if _, err := e.svc.Cancel(context.Background(), "stg", r1.ID, alice, audit.SourceDiscord); err != nil {
 		t.Errorf("creator cancel: %v", err)
 	}

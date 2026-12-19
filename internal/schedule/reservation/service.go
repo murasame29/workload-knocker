@@ -213,6 +213,15 @@ func (s *Service) List(ctx context.Context, env string) ([]Reservation, error) {
 	return list, nil
 }
 
+// ListFor is List limited to the reservations sub created or may cancel.
+func (s *Service) ListFor(ctx context.Context, sub authz.Subject, env string) ([]Reservation, error) {
+	list, err := s.List(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list, func(r Reservation) bool { return !s.mayCancel(sub, env, r) }), nil
+}
+
 // Visible returns the pending reservations of env that sub created or may cancel.
 func (s *Service) Visible(ctx context.Context, sub authz.Subject, env string) []Reservation {
 	list, err := s.List(ctx, env)
