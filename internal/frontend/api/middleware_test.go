@@ -84,3 +84,16 @@ func TestModeVsEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireNightlyStop_AllowedInScheduledStopButNotOff(t *testing.T) {
+	t.Parallel()
+
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for m, want := range map[mode.Mode]int{mode.Full: 200, mode.ScheduledStop: 200, mode.Off: 403} {
+		rec := httptest.NewRecorder()
+		RequireNightlyStop(m, &recorderFake{}, ok).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, nightlyStopPath, nil))
+		if rec.Code != want {
+			t.Errorf("mode %s: status %d, want %d", m, rec.Code, want)
+		}
+	}
+}

@@ -43,6 +43,9 @@ func (Mode) AllowAPIStart() bool { return true }
 // AllowAPIStop reports whether the API may stop workloads (stop and stop-all).
 func (m Mode) AllowAPIStop() bool { return m == Full }
 
+// AllowNightlyStop reports whether the nightly CronJob may call its dedicated stop route.
+func (m Mode) AllowNightlyStop() bool { return m != Off }
+
 // AllowChatStop reports whether chat frontends may stop workloads.
 // scheduled-stop leaves stopping to the nightly job; full and off allow it.
 func (m Mode) AllowChatStop() bool { return m != ScheduledStop }

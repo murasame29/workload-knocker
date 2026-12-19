@@ -495,8 +495,9 @@ Helm chart は controller の環境変数 `OPERATION_MODE` と `API_TOKEN` を�
 | `scheduled-stop` | 可 | 不可 (`403`。夜間 CronJob が停止) | 必須 (`enabled: true`) |
 | `off` | 可 | 不可 | 有効化不可 |
 
-`nightlyStop.enabled` が true の場合は CronJob が `/api/v1/stop-all` を呼ぶため、`api.tokenSecret.name` が必須です。
-それ以外は任意です。REST API を使わない場合は空にすると `API_TOKEN` を出力せず、`/api/v1/*` は
+`nightlyStop.enabled` が true の場合は `nightlyStop.tokenSecret.name` が必須です。CronJob は専用トークン
+(`NIGHTLY_STOP_TOKEN`、API トークンと別の値) で `/api/v1/nightly-stop` を呼ぶため、`scheduled-stop` でも夜間停止が動き、API トークンでは停止できません。
+`api.tokenSecret.name` は任意です。REST API を使わない場合は空にすると `API_TOKEN` を出力せず、`/api/v1/*` は
 `503` (fail closed) を返し、チャットからの操作はそのまま使えます。API を使う場合はインストール前に Secret を作成します。
 
 ```sh
@@ -506,9 +507,10 @@ kubectl create secret generic workload-knocker-api \
 ```
 
 `nightlyStop` は、クラスタ内 Service へ `Authorization: Bearer <token>` 付きで
-`POST /api/v1/stop-all` を送る CronJob を作成し (監査ログの source 用に `X-Workload-Knocker-Source: nightly-stop` ヘッダー付き)、2xx 以外は失敗として扱います。
+`POST /api/v1/nightly-stop` を送る CronJob を作成し (監査ログの source は `nightly-stop`)、2xx 以外は失敗として扱います。
+`/api/v1/nightly-stop` は `stop-all` と同じ動作で、mode `off` では使えません。
 
-既定では起動中の workload をすべて停止します。`nightlyStop.skipReserved: true` にすると `/api/v1/stop-all?skip=reserved` を呼び、
+既定では起動中の workload をすべて停止します。`nightlyStop.skipReserved: true` にすると `/api/v1/nightly-stop?skip=reserved` を呼び、
 [予約](#予約)で起動した実行は止めずに残します。残した実行は稼働時間の終わりに停止し、workload に既定の稼働時間がなければ動き続けます。
 予約で起動した実行も、一度停止するか、チャットや API から起動し直すと通常の実行として扱います。
 
@@ -526,7 +528,7 @@ kubectl create secret generic workload-knocker-api \
 | `nightlyStop.image` | `curlimages/curl` (digest 固定) |
 
 不正な組み合わせ (未知の `mode`、CronJob なしの `scheduled-stop`、CronJob ありの `off`、
-`api.tokenSecret.name` なしの CronJob) は `helm template` / `helm install` で失敗します。
+`nightlyStop.tokenSecret.name` なしの CronJob、または API トークンと同じ key を使う CronJob) は `helm template` / `helm install` で失敗します。
 
 ## HTTP API
 

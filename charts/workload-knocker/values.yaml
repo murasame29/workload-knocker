@@ -56,9 +56,15 @@ api:
     name: ""
     key: api-token
 
-# CronJob that calls POST /api/v1/stop-all. Allowed when mode is full or scheduled-stop.
+# CronJob that calls POST /api/v1/nightly-stop. Allowed when mode is full or scheduled-stop.
 nightlyStop:
   enabled: false
+  # Secret holding the nightly job's own bearer token (must differ from api.tokenSecret).
+  # The CronJob calls POST /api/v1/nightly-stop with it, so scheduled-stop mode works
+  # while the API token cannot stop. Required when enabled.
+  tokenSecret:
+    name: ""
+    key: nightly-stop-token
   schedule: "0 22 * * *"
   timeZone: Asia/Tokyo
   # false stops every running workload. true leaves the runs that a reservation started

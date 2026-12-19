@@ -514,8 +514,9 @@ The Helm chart sets the controller's `OPERATION_MODE` and `API_TOKEN` environmen
 | `scheduled-stop` | yes | no (`403`; the nightly CronJob stops workloads) | required (`enabled: true`) |
 | `off` | yes | no | must not be enabled |
 
-`api.tokenSecret.name` is required when `nightlyStop.enabled` is true, because the CronJob calls
-`/api/v1/stop-all`. Otherwise it is optional: leave it empty when you do not use the REST API, and
+`nightlyStop.tokenSecret.name` is required when `nightlyStop.enabled` is true: the CronJob calls
+`/api/v1/nightly-stop` with its own token (`NIGHTLY_STOP_TOKEN`), which must differ from the API token, so
+`scheduled-stop` works while the API token cannot stop. `api.tokenSecret.name` is optional: leave it empty when you do not use the REST API, and
 `API_TOKEN` is not rendered, so `/api/v1/*` answers `503` (fail closed) while chat keeps working.
 To use the API, create the Secret before installing:
 
@@ -525,10 +526,11 @@ kubectl create secret generic workload-knocker-api \
   --from-literal=api-token='<random-token>'
 ```
 
-`nightlyStop` renders a CronJob that sends `POST /api/v1/stop-all` to the in-cluster Service with
-`Authorization: Bearer <token>` and `X-Workload-Knocker-Source: nightly-stop` (the audit log source), and fails on any non-2xx response.
+`nightlyStop` renders a CronJob that sends `POST /api/v1/nightly-stop` to the in-cluster Service with
+`Authorization: Bearer <nightly token>` (the audit log source is `nightly-stop`), and fails on any non-2xx response.
+`/api/v1/nightly-stop` behaves like `stop-all` and is unavailable in mode `off`.
 
-By default it stops every running workload. `nightlyStop.skipReserved: true` calls `/api/v1/stop-all?skip=reserved`
+By default it stops every running workload. `nightlyStop.skipReserved: true` calls `/api/v1/nightly-stop?skip=reserved`
 instead, which leaves the runs a [reservation](#reservations) started running; they stop at the end of their run
 duration, or keep running when the workload has no default duration. A reservation run becomes an ordinary run once it
 is stopped, or started again from chat or the API.
@@ -547,7 +549,7 @@ is stopped, or started again from chat or the API.
 | `nightlyStop.image` | `curlimages/curl`, pinned by digest |
 
 Invalid combinations (unknown `mode`, `scheduled-stop` without the CronJob, `off` with the
-CronJob, the CronJob without `api.tokenSecret.name`) fail at `helm template`/`helm install`.
+CronJob, the CronJob without `nightlyStop.tokenSecret.name`, or one that reuses the API token key) fail at `helm template`/`helm install`.
 
 ## HTTP API
 

@@ -100,10 +100,13 @@ rules:
 			t.Parallel()
 			rec := &recorderFake{}
 			h := New(&auditStore{stopAllRes: tt.res}, &fakeMetrics{}, apiPolicy(t, stopA))
+			if tt.header == "nightly-stop" {
+				h = NewNightly(&auditStore{stopAllRes: tt.res}, &fakeMetrics{}, apiPolicy(t, stopA)).StopAllHandler
+			}
 			h.audit = rec
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/stop-all", nil)
-			if tt.header != "" {
-				req.Header.Set(SourceHeader, tt.header)
+			if tt.header == "scheduler" {
+				req.Header.Set("X-Workload-Knocker-Source", tt.header)
 			}
 			h.ServeHTTP(httptest.NewRecorder(), req)
 
@@ -135,7 +138,7 @@ func TestMiddleware_DeniedAuditEvents(t *testing.T) {
 		source audit.Source
 	}{
 		{"start 401", func(r audit.Recorder) http.Handler { return Authenticate(testToken, r, ok) }, "/api/v1/start", "", "Bearer nope", 401, audit.WorkloadStart, audit.SourceAPI},
-		{"stop-all 401 from nightly", func(r audit.Recorder) http.Handler { return Authenticate(testToken, r, ok) }, "/api/v1/stop-all", "nightly-stop", "", 401, audit.WorkloadStopAll, audit.SourceNightlyStop},
+		{"stop-all 401 from nightly", func(r audit.Recorder) http.Handler { return Authenticate(testToken, r, ok) }, "/api/v1/nightly-stop", "", "", 401, audit.WorkloadStopAll, audit.SourceNightlyStop},
 		{"stop-all 403 by mode", func(r audit.Recorder) http.Handler { return Authenticate(testToken, r, RequireStop(mode.Off, r, ok)) }, "/api/v1/stop-all", "", "Bearer " + testToken, 403, audit.WorkloadStopAll, audit.SourceAPI},
 	}
 	for _, tt := range tests {
@@ -143,9 +146,6 @@ func TestMiddleware_DeniedAuditEvents(t *testing.T) {
 			t.Parallel()
 			rec := &recorderFake{}
 			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader("{}"))
-			if tt.header != "" {
-				req.Header.Set(SourceHeader, tt.header)
-			}
 			if tt.authz != "" {
 				req.Header.Set("Authorization", tt.authz)
 			}

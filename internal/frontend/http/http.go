@@ -1,5 +1,5 @@
 // Package httpserver implements the HTTP server exposing /metrics, the probes and
-// /api/v1/{start,extend,stop-all,workloads,reservations} as a server.Lifecycle.
+// /api/v1/{start,extend,stop-all,nightly-stop,workloads,reservations} as a server.Lifecycle.
 package httpserver
 
 import (
@@ -24,7 +24,7 @@ type Server struct {
 }
 
 // New returns a Server with metrics, probes and the API handlers registered on the mux.
-func New(port int, metricsHandler http.Handler, stopAllHandler, startHandler, extendHandler, workloadsHandler, reservationsHandler http.Handler) *Server {
+func New(port int, metricsHandler http.Handler, stopAllHandler, nightlyStopHandler, startHandler, extendHandler, workloadsHandler, reservationsHandler http.Handler) *Server {
 	s := &Server{}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metricsHandler)
@@ -32,6 +32,7 @@ func New(port int, metricsHandler http.Handler, stopAllHandler, startHandler, ex
 	mux.HandleFunc("/healthz", s.handleLive)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/api/v1/stop-all", stopAllHandler)
+	mux.Handle("/api/v1/nightly-stop", nightlyStopHandler)
 	mux.Handle("/api/v1/start", startHandler)
 	mux.Handle("/api/v1/extend", extendHandler)
 	mux.Handle("/api/v1/workloads", workloadsHandler)

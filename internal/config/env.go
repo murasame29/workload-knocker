@@ -79,6 +79,9 @@ type Env struct {
 	// APIToken is the bearer token for /api/v1/*; empty disables the API (fail closed).
 	APIToken string `env:"API_TOKEN"`
 
+	// NightlyStopToken is the bearer token of /api/v1/nightly-stop, held only by the nightly CronJob; empty disables the route.
+	NightlyStopToken string `env:"NIGHTLY_STOP_TOKEN"`
+
 	// SlackAppToken / SlackBotToken are required only when the Slack frontend is enabled.
 	SlackAppToken string `env:"SLACK_APP_TOKEN"`
 	SlackBotToken string `env:"SLACK_BOT_TOKEN"`
@@ -185,6 +188,10 @@ func LoadEnv() (*Env, error) {
 
 	if cfg.ReconcileInterval == 0 && (cfg.DefaultRunDuration > 0 || cfg.StopReminder > 0) {
 		slog.Warn("RECONCILE_INTERVAL is 0: run durations, reminders and reservations are stored but never fire, because the background loop drives them")
+	}
+
+	if cfg.NightlyStopToken != "" && cfg.NightlyStopToken == cfg.APIToken {
+		return nil, errors.New("config.LoadEnv: NIGHTLY_STOP_TOKEN must differ from API_TOKEN")
 	}
 
 	if cfg.APIToken == "" {

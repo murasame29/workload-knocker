@@ -96,6 +96,10 @@ func BuildServer(cfg *config.Env) (*dig.Container, error) {
 		func(ws model.WorkloadStore, m metrics.MetricsManager, az authz.Authorizer, n *notify.Service) *api.StopAllHandler {
 			return api.New(ws, m, az, api.WithNotifier(n))
 		},
+		// /api/v1/nightly-stop
+		func(ws model.WorkloadStore, m metrics.MetricsManager, az authz.Authorizer, n *notify.Service) *api.NightlyStopHandler {
+			return api.NewNightly(ws, m, az, api.WithNotifier(n))
+		},
 		// Run duration settings, /api/v1/start and /api/v1/extend
 		func(cfg *config.Env) runlimit.Defaults { return cfg.RunDefaults() },
 		func(ws model.WorkloadStore, m metrics.MetricsManager, az authz.Authorizer, d runlimit.Defaults, n *notify.Service, rt *rollout.Tracker) *api.StartHandler {
@@ -114,10 +118,11 @@ func BuildServer(cfg *config.Env) (*dig.Container, error) {
 		func(r *reservation.Service) *api.ReservationsHandler { return api.NewReservationsHandler(r) },
 
 		// HTTP Server (server.Lifecycle)
-		func(cfg *config.Env, m metrics.MetricsManager, stopAll *api.StopAllHandler, start *api.StartHandler, extend *api.ExtendHandler, workloads *api.WorkloadsHandler, reservations *api.ReservationsHandler) *httpserver.Server {
+		func(cfg *config.Env, m metrics.MetricsManager, stopAll *api.StopAllHandler, nightly *api.NightlyStopHandler, start *api.StartHandler, extend *api.ExtendHandler, workloads *api.WorkloadsHandler, reservations *api.ReservationsHandler) *httpserver.Server {
 			rec := audit.NewSlog()
 			return httpserver.New(cfg.HTTPPort, m.Handler(),
 				api.Authenticate(cfg.APIToken, rec, api.RequireStop(cfg.OperationMode, rec, stopAll)),
+				api.Authenticate(cfg.NightlyStopToken, rec, api.RequireNightlyStop(cfg.OperationMode, rec, nightly)),
 				api.Authenticate(cfg.APIToken, rec, start),
 				api.Authenticate(cfg.APIToken, rec, extend),
 				api.Authenticate(cfg.APIToken, rec, workloads),

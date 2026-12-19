@@ -76,8 +76,11 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- if and (eq $mode "off") .Values.nightlyStop.enabled -}}
 {{- fail "mode off cannot be combined with nightlyStop.enabled=true" -}}
 {{- end -}}
-{{- if and .Values.nightlyStop.enabled (not .Values.api.tokenSecret.name) -}}
-{{- fail "api.tokenSecret.name is required when nightlyStop.enabled=true (the CronJob calls the API)" -}}
+{{- if and .Values.nightlyStop.enabled (not .Values.nightlyStop.tokenSecret.name) -}}
+{{- fail "nightlyStop.tokenSecret.name is required when nightlyStop.enabled=true (the CronJob authenticates with its own token)" -}}
+{{- end -}}
+{{- if and .Values.nightlyStop.enabled (eq .Values.nightlyStop.tokenSecret.name .Values.api.tokenSecret.name) (eq .Values.nightlyStop.tokenSecret.key .Values.api.tokenSecret.key) -}}
+{{- fail "nightlyStop.tokenSecret must not reference the same secret key as api.tokenSecret" -}}
 {{- end -}}
 - name: OPERATION_MODE
   value: {{ $mode | quote }}
@@ -87,6 +90,13 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
     secretKeyRef:
       name: {{ . | quote }}
       key: {{ $.Values.api.tokenSecret.key | quote }}
+{{- end }}
+{{- if .Values.nightlyStop.enabled }}
+- name: NIGHTLY_STOP_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.nightlyStop.tokenSecret.name | quote }}
+      key: {{ .Values.nightlyStop.tokenSecret.key | quote }}
 {{- end }}
 {{- end }}
 
