@@ -633,8 +633,8 @@ triggers:
     metadata:
       scalerAddress: workload-knocker.workload-control.svc:9090
       cluster: stg            # clusters[].env (必須)
-      namespace: my-ns        # 任意。既定は ScaledObject の namespace
-      workload: my-app        # 任意。既定は scale target の名前
+      namespace: my-ns        # 任意。指定する場合は ScaledObject の namespace と一致させる
+      workload: my-app        # 任意。指定する場合は scale target の名前と一致させる
 ```
 
 - `external-push` (または `external`) trigger を持ち、`scalerAddress` が `EXTERNAL_SCALER_ADDRESS_MATCH` を含み、`cluster` が
@@ -642,7 +642,10 @@ triggers:
 - 起動すべき状態の間 active です。`IsActive` とストリームがその状態を返し、メトリクス `workload_knocker_running` は起動中 `1`、
   停止中 `0` (target は `1`) です。
 - `StreamIsActive` はストリーム開始時、start / stop のたび、そして keepalive として 30 秒ごとに push します。
-- このポートに認証はありません。cluster 内部に留めてください (ClusterIP の Service)。TLS は `externalScaler.tls.secretName` に
+- ScaledObject 自身と異なる `namespace` / `workload` を持つ trigger は警告を出して管理対象外になります。リクエストで別の workload を選ぶことはできません。
+- 同時に開ける stream は最大 256 で、未検出の ScaledObject への stream は `NotFound` で拒否します。
+- chart の `networkPolicy` (既定で有効) は、HTTP と scaler のポートを release の namespace と `networkPolicy.allowedNamespaces` (既定 `keda`、`monitoring`) からだけ許可します。
+- `externalScaler.tls.requireClientCert: true` で TLS Secret の `ca.crt` が署名したクライアント証明書を必須にできます (mTLS、`EXTERNAL_SCALER_TLS_CLIENT_CA`)。無効の間はこのポートに認証はありません。cluster 内部に留めてください (ClusterIP の Service)。TLS は `externalScaler.tls.secretName` に
   `kubernetes.io/tls` Secret (cert-manager 可) を指定し、KEDA 側は `TriggerAuthentication` の `caCert` (必要なら
   `tlsClientCert` / `tlsClientKey`) で CA を渡します。
 - コントローラの再起動中、KEDA はストリームが再接続するまで最後の状態を保ちます。コントローラがまだ知らない workload への

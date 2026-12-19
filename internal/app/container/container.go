@@ -225,7 +225,7 @@ func newExternalScaler(cfg *config.Env, reg *config.Config) (*kedaexternal.Serve
 	hub.SetAddressMatch(cfg.ExternalScalerAddressMatch)
 	for _, c := range reg.All() {
 		if c.UsesActuator(config.ActuatorKEDAExternal) {
-			return kedaexternal.NewServer(hub, cfg.ExternalScalerPort, cfg.ExternalScalerTLSCert, cfg.ExternalScalerTLSKey)
+			return kedaexternal.NewServer(hub, cfg.ExternalScalerPort, cfg.ExternalScalerTLSCert, cfg.ExternalScalerTLSKey, cfg.ExternalScalerTLSClientCA)
 		}
 	}
 	return nil, nil

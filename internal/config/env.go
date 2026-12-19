@@ -96,6 +96,7 @@ type Env struct {
 	ExternalScalerPort         int    `env:"EXTERNAL_SCALER_PORT" envDefault:"9090"`
 	ExternalScalerTLSCert      string `env:"EXTERNAL_SCALER_TLS_CERT"`
 	ExternalScalerTLSKey       string `env:"EXTERNAL_SCALER_TLS_KEY"`
+	ExternalScalerTLSClientCA  string `env:"EXTERNAL_SCALER_TLS_CLIENT_CA"`
 	ExternalScalerAddressMatch string `env:"EXTERNAL_SCALER_ADDRESS_MATCH" envDefault:"workload-knocker"`
 
 	LogLevel string `env:"LOG_LEVEL" envDefault:"info"`

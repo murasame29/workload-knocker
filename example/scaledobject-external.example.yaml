@@ -18,6 +18,6 @@ spec:
       metadata:
         scalerAddress: workload-knocker.workload-control.svc:9090
         cluster: stg
-        # namespace: my-ns
-        # workload: my-app
+        # namespace / workload are optional and, when set, must equal the ScaledObject's own
+        # namespace and scale target; any other value makes the controller skip the ScaledObject.
       # With TLS, reference a TriggerAuthentication that supplies caCert.

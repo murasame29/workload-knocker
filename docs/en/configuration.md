@@ -662,8 +662,8 @@ triggers:
     metadata:
       scalerAddress: workload-knocker.workload-control.svc:9090
       cluster: stg            # clusters[].env (required)
-      namespace: my-ns        # optional, defaults to the ScaledObject namespace
-      workload: my-app        # optional, defaults to the scale target name
+      namespace: my-ns        # optional, must equal the ScaledObject namespace
+      workload: my-app        # optional, must equal the scale target name
 ```
 
 - A `ScaledObject` is managed when it has an `external-push` (or `external`) trigger whose `scalerAddress`
@@ -671,7 +671,10 @@ triggers:
 - The workload is active while it is desired running: `IsActive` and the stream report that state, and the
   metric `workload_knocker_running` is `1` while running and `0` while stopped (target `1`).
 - `StreamIsActive` pushes on stream start, on every start or stop, and every 30 seconds as a keepalive.
-- The port has no authentication. Keep it cluster-internal (a ClusterIP Service). For TLS set
+- A `namespace` or `workload` that differs from the ScaledObject's own is skipped with a warning; a request never selects another workload.
+- At most 256 streams are open at once, and a stream for a ScaledObject the controller has not discovered is refused with `NotFound`.
+- The chart's `networkPolicy` (default on) admits the HTTP and scaler ports only from the release namespace and `networkPolicy.allowedNamespaces` (default `keda`, `monitoring`).
+- Set `externalScaler.tls.requireClientCert: true` to require client certificates signed by `ca.crt` of the TLS Secret (mTLS; `EXTERNAL_SCALER_TLS_CLIENT_CA`). Without it the port has no authentication. Keep it cluster-internal (a ClusterIP Service). For TLS set
   `externalScaler.tls.secretName` to a `kubernetes.io/tls` Secret (cert-manager works) and give KEDA the CA
   with `caCert` (and `tlsClientCert` / `tlsClientKey` if you need them) in a `TriggerAuthentication`.
 - When the controller restarts, KEDA keeps the last state until the stream reconnects. A call for a workload

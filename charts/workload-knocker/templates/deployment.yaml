@@ -64,6 +64,10 @@ spec:
               value: /etc/workload-knocker-external-scaler-tls/tls.crt
             - name: EXTERNAL_SCALER_TLS_KEY
               value: /etc/workload-knocker-external-scaler-tls/tls.key
+            {{- if $.Values.externalScaler.tls.requireClientCert }}
+            - name: EXTERNAL_SCALER_TLS_CLIENT_CA
+              value: /etc/workload-knocker-external-scaler-tls/ca.crt
+            {{- end }}
             {{- end }}
             {{- end }}
             - name: CLUSTER_CONFIG_PATH

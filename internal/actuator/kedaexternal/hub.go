@@ -9,6 +9,8 @@ import (
 	"time"
 
 	pb "github.com/kedacore/keda/v2/pkg/scalers/externalscaler"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/murasame29/workload-knocker/internal/config"
 	"github.com/murasame29/workload-knocker/internal/observability/metrics"
@@ -18,6 +20,8 @@ const (
 	// DefaultAddressMatch is the scalerAddress substring that selects triggers served by this controller.
 	DefaultAddressMatch = "workload-knocker"
 	defaultKeepalive    = 30 * time.Second
+	// DefaultMaxStreams caps the open StreamIsActive calls of the whole process.
+	DefaultMaxStreams = 256
 )
 
 // key identifies a workload or a ScaledObject within one cluster.
@@ -41,6 +45,8 @@ type Hub struct {
 	changed   chan struct{} // closed and replaced on every state change
 	match     string
 	keepalive time.Duration
+	maxStreams int
+	total      int
 	done      chan struct{}
 	closeOnce sync.Once
 
@@ -59,6 +65,7 @@ func NewHub() *Hub {
 		changed:   make(chan struct{}),
 		match:     DefaultAddressMatch,
 		keepalive: defaultKeepalive,
+		maxStreams: DefaultMaxStreams,
 		done:      make(chan struct{}),
 	}
 }
@@ -147,26 +154,38 @@ func (h *Hub) lookup(t target) (running, found bool, changed <-chan struct{}) {
 	return running, found, h.changed
 }
 
-// knownCluster reports whether env is registered.
-func (h *Hub) knownCluster(env string) bool {
+// admitStream counts a new stream of t. It refuses ScaledObjects that were not discovered
+// and any stream beyond the process-wide cap.
+func (h *Hub) admitStream(t target) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	_, ok := h.clusters[env]
-	return ok
+	cs, ok := h.clusters[t.env]
+	if !ok {
+		return status.Errorf(codes.NotFound, "cluster %q is not served by this actuator", t.env)
+	}
+	if _, ok := cs.aliases[t.so]; !ok {
+		return status.Error(codes.NotFound, "no discovered ScaledObject for this trigger")
+	}
+	if h.total >= h.maxStreams {
+		return status.Error(codes.ResourceExhausted, "too many open streams")
+	}
+	h.total++
+	h.setStreamsLocked(cs, cs.streams+1)
+	return nil
 }
 
-// streamOpened and streamClosed track the open streams of env for the metric.
-func (h *Hub) streamOpened(env string) { h.addStreams(env, 1) }
-func (h *Hub) streamClosed(env string) { h.addStreams(env, -1) }
-
-func (h *Hub) addStreams(env string, delta int) {
+// streamClosed releases a stream admitted for env.
+func (h *Hub) streamClosed(env string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	cs, ok := h.clusters[env]
-	if !ok {
-		return
+	h.total--
+	if cs, ok := h.clusters[env]; ok {
+		h.setStreamsLocked(cs, cs.streams-1)
 	}
-	cs.streams += delta
+}
+
+func (h *Hub) setStreamsLocked(cs *clusterState, n int) {
+	cs.streams = n
 	if cs.metrics != nil {
 		cs.metrics.SetExternalScalerStreams(cs.name, cs.streams)
 	}

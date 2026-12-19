@@ -3,10 +3,12 @@ package kedaexternal
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 
 	pb "github.com/kedacore/keda/v2/pkg/scalers/externalscaler"
 	"google.golang.org/grpc"
@@ -24,16 +26,20 @@ type Server struct {
 
 // NewServer returns a Server listening on port. certFile and keyFile enable TLS and are set together
 // or not at all; the certificate is re-read on every handshake so rotation needs no restart.
-func NewServer(hub *Hub, port int, certFile, keyFile string) (*Server, error) {
+// clientCAFile requires TLS and makes every client present a certificate signed by that CA (mTLS).
+func NewServer(hub *Hub, port int, certFile, keyFile, clientCAFile string) (*Server, error) {
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("EXTERNAL_SCALER_PORT must be between 1 and 65535, got %d", port)
 	}
 	if (certFile == "") != (keyFile == "") {
 		return nil, errors.New("EXTERNAL_SCALER_TLS_CERT and EXTERNAL_SCALER_TLS_KEY must be set together")
 	}
-	var opts []grpc.ServerOption
+	if clientCAFile != "" && certFile == "" {
+		return nil, errors.New("EXTERNAL_SCALER_TLS_CLIENT_CA requires EXTERNAL_SCALER_TLS_CERT and EXTERNAL_SCALER_TLS_KEY")
+	}
+	opts := []grpc.ServerOption{grpc.MaxConcurrentStreams(DefaultMaxStreams)}
 	if certFile != "" {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(&tls.Config{
+		cfg := &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 				c, err := tls.LoadX509KeyPair(certFile, keyFile)
@@ -42,7 +48,19 @@ func NewServer(hub *Hub, port int, certFile, keyFile string) (*Server, error) {
 				}
 				return &c, nil
 			},
-		})))
+		}
+		if clientCAFile != "" {
+			pem, err := os.ReadFile(clientCAFile)
+			if err != nil {
+				return nil, fmt.Errorf("read EXTERNAL_SCALER_TLS_CLIENT_CA: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, errors.New("EXTERNAL_SCALER_TLS_CLIENT_CA has no valid certificate")
+			}
+			cfg.ClientCAs, cfg.ClientAuth = pool, tls.RequireAndVerifyClientCert
+		}
+		opts = append(opts, grpc.Creds(credentials.NewTLS(cfg)))
 	}
 	s := grpc.NewServer(opts...)
 	pb.RegisterExternalScalerServer(s, hub)

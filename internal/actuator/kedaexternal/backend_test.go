@@ -137,12 +137,22 @@ func TestDiscover_WorkloadIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("metadata overrides namespace and workload", func(t *testing.T) {
+	t.Run("metadata naming another namespace or workload is skipped", func(t *testing.T) {
 		t.Parallel()
 		md := map[string]string{"scalerAddress": testAddress, "cluster": "stg", "namespace": "other", "workload": "api"}
 		kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
 		got, err := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, NewHub(), nil).Discover(context.Background())
-		if err != nil || len(got) != 1 || got[0].Namespace != "other" || got[0].Name != "api" {
+		if err != nil || len(got) != 0 {
+			t.Fatalf("Discover = %+v, %v, want none", got, err)
+		}
+	})
+
+	t.Run("metadata equal to the own target is accepted", func(t *testing.T) {
+		t.Parallel()
+		md := map[string]string{"scalerAddress": testAddress, "cluster": "stg", "namespace": "ns", "workload": "app"}
+		kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
+		got, err := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, NewHub(), nil).Discover(context.Background())
+		if err != nil || len(got) != 1 || got[0].Namespace != "ns" || got[0].Name != "app" {
 			t.Fatalf("Discover = %+v, %v", got, err)
 		}
 	})

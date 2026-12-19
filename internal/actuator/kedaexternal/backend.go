@@ -3,6 +3,7 @@ package kedaexternal
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -51,9 +52,14 @@ func (b *Backend) Discover(ctx context.Context) ([]actuator.Workload, error) {
 		if !ok {
 			continue
 		}
+		if !ownTarget(md, so) {
+			slog.Warn("ScaledObject skipped: trigger namespace/workload must equal its own namespace and scale target",
+				slog.String("cluster.env", b.cluster.Env), slog.String("namespace", so.Namespace), slog.String("name", so.Name))
+			continue
+		}
 		w := actuator.Workload{
-			Namespace:   firstNonEmpty(md["namespace"], so.Namespace),
-			Name:        firstNonEmpty(md["workload"], so.Spec.ScaleTargetRef.Name),
+			Namespace:   so.Namespace,
+			Name:        so.Spec.ScaleTargetRef.Name,
 			Kind:        scaleTargetKind(so),
 			Annotations: so.Annotations,
 		}
@@ -104,9 +110,8 @@ func scaleTargetKind(so *kedav1alpha1.ScaledObject) string {
 	return "Deployment"
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+// ownTarget reports whether the optional namespace and workload metadata name the ScaledObject's own target.
+func ownTarget(md map[string]string, so *kedav1alpha1.ScaledObject) bool {
+	return (md["namespace"] == "" || md["namespace"] == so.Namespace) &&
+		(md["workload"] == "" || md["workload"] == so.Spec.ScaleTargetRef.Name)
 }

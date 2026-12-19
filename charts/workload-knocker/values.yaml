@@ -144,6 +144,17 @@ externalScaler:
   port: 9090
   tls:
     secretName: ""
+    # true makes the scaler require client certificates signed by the CA in the Secret
+    # (ca.crt, as cert-manager writes it). Give KEDA tlsClientCert / tlsClientKey / caCert.
+    requireClientCert: false
+
+# Restricts the HTTP and scaler ports to pods of the release namespace and of allowedNamespaces
+# (for example KEDA and the Prometheus that scrapes /metrics).
+networkPolicy:
+  enabled: true
+  allowedNamespaces:
+    - keda
+    - monitoring
 
 serviceAccount:
   create: true
