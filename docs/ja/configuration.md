@@ -171,7 +171,7 @@ Kubernetes の ConfigMap 更新 (`..data` シンボリックリンクの差し�
 - 有効な変更はアトミックに反映され、要約をログに出します。処理中のリクエストは旧設定のまま完了します。
 - 不正な変更 (パース/検証エラー、ファイル削除) は拒否します。旧設定を維持し、エラーログと `result="error"` を記録します。
 - Registry: cluster の追加・削除・変更に対応します。追加/変更された cluster は反映前に構築と bootstrap (各 30 秒) を行います。
-  変更した cluster の bootstrap に失敗した場合は旧接続を維持して warning を出します。追加した cluster の bootstrap に失敗した場合は、
+  変更した cluster の bootstrap に失敗した場合は reload 全体を中止してエラーを出し、以前の registry と接続を維持します (次の変更で再試行されます)。追加した cluster の bootstrap に失敗した場合は、
   起動時と同様に `cluster_reachable=0` のまま保持します。削除した cluster は slash command の解決から外れ、
   `workload_knocker_activation` と `workload_knocker_cluster_reachable` の系列も削除します。slash command は常に最新の Registry で解決します。
   `notifyChannel` の変更は再起動なしで次のメッセージから反映します。

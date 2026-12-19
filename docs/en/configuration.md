@@ -175,8 +175,8 @@ Events are debounced for 500 ms. `workload_knocker_config_reload_total{target,re
 - An invalid change (parse or validation error, deleted file) is rejected: the previous config stays active, an
   error is logged and `result="error"` is incremented.
 - Registry: clusters can be added, removed or changed. New or changed clusters are built and bootstrapped
-  (30 s timeout each) before the swap. If a changed cluster cannot be bootstrapped its old connection is kept
-  and a warning is logged. An added cluster that fails to bootstrap is kept with `cluster_reachable=0`, like at
+  (30 s timeout each) before the swap. If a changed cluster cannot be bootstrapped the whole reload is aborted
+  and an error is logged; the previous registry and connections stay active and the reload is retried on the next change. An added cluster that fails to bootstrap is kept with `cluster_reachable=0`, like at
   startup. Removed clusters disappear from slash command resolution and their `workload_knocker_activation`
   and `workload_knocker_cluster_reachable` series are deleted. Slash commands are resolved against the live registry.
   A `notifyChannel` change applies to the next message without a restart.
