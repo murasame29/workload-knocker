@@ -475,6 +475,8 @@ is `workload.extend`; an expiry is `workload.auto_stop` with source `scheduler`.
 A one-off reservation makes workloads **Ready at a requested time**. Create one with `/<command> schedule` in
 Discord or Slack, or [`POST /api/v1/reservations`](#apiv1reservations).
 
+- **Authorization**: only the creator's platform and user ID are stored, never roles or user groups. The policy is checked again when the reservation runs, so a rule that depends on a group or role is refused at creation: allow the user directly in the policy. A running reservation cannot be cancelled.
+
 - **Slack form**: **Schedule** in the menu (or `/<slashCommand> schedule`) asks for a namespace, then lists its
   workloads as unchecked checkboxes with **Start in (hours)** (how long from now until the reserved time; starting begins a few minutes earlier,
   at least `0.25`) and **Run duration (hours)** (how long they run once Ready; empty uses the workload default).

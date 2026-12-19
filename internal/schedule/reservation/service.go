@@ -32,6 +32,8 @@ const (
 	retention = 24 * time.Hour
 	// callTimeout bounds one load or save of the reservations of an env.
 	callTimeout = 10 * time.Second
+	// executionLease is how long an Executing claim holds before the next Tick releases it.
+	executionLease = 5 * time.Minute
 )
 
 // Store is the part of the workload store the service needs.
@@ -160,9 +162,14 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Reservation, e
 		return Reservation{}, fmt.Errorf("cluster env %q: %w", req.Env, ErrNotFound)
 	}
 	known := s.workloads(req.Env, req.Namespace)
+	// Execution runs later without the user's groups, so a reservation needs a rule that holds without them.
+	stored := CreatorOf(req.Subject).Subject()
 	for _, name := range names {
 		if !s.authz.Allowed(req.Subject, req.Env, req.Namespace, name, authz.ActionStart) {
 			return Reservation{}, fmt.Errorf("%s: %w to start it", name, ErrForbidden)
+		}
+		if !s.authz.Allowed(stored, req.Env, req.Namespace, name, authz.ActionStart) {
+			return Reservation{}, fmt.Errorf("%s: %w: reservations cannot rely on a role or user group; allow the user directly", name, ErrForbidden)
 		}
 		w, ok := known[name]
 		if !ok {
@@ -286,6 +293,13 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 		err := s.update(ctx, c.Env, func(list []Reservation) ([]Reservation, error) {
 			kept := list[:0]
 			for _, r := range list {
+				if r.State == Executing && now.Sub(r.ExecutingAt) > executionLease {
+					r.State, r.ExecutingAt = Pending, time.Time{}
+				}
+				if r.State == Executing {
+					kept = append(kept, r)
+					continue
+				}
 				if r.State != Pending {
 					if now.Sub(r.DoneAt) < retention {
 						kept = append(kept, r)
@@ -305,7 +319,8 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 					notes = append(notes, missedText(c.Env, r, s.settings.location(c.Env)))
 					s.count(c.Env, "missed")
 				default:
-					// Stays Pending until executed; see markDone.
+					// Claimed before any effect so a concurrent Cancel can no longer succeed; see markDone.
+					r.State, r.ExecutingAt = Executing, now.UTC()
 					runs = append(runs, r)
 				}
 				kept = append(kept, r)
@@ -328,13 +343,12 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 }
 
 // markDone records the outcome of an executed reservation. It runs after the starts, so a
-// controller that dies in between leaves the reservation Pending and the next one runs it again
-// within the grace period; starting an already started workload changes nothing.
+// controller that dies in between leaves the reservation Executing until the lease ends, then the
+// next Tick runs it again within the grace period; starting an already started workload changes nothing.
 func (s *Service) markDone(ctx context.Context, env, id string, state State, note string, now time.Time) {
 	err := s.update(ctx, env, func(list []Reservation) ([]Reservation, error) {
 		for i := range list {
-			// A cancel that raced with the execution keeps its state.
-			if list[i].ID == id && list[i].State == Pending {
+			if list[i].ID == id && list[i].State == Executing {
 				list[i].State, list[i].DoneAt, list[i].Note = state, now.UTC(), note
 			}
 		}

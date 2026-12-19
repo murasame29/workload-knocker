@@ -460,6 +460,8 @@ start には実行時間を付けられます。コントローラは workload �
 単発の予約で、workload を**指定した時刻に Ready に**できます。Discord / Slack の `/<command> schedule` か
 [`POST /api/v1/reservations`](#apiv1reservations) で作ります。
 
+- **認可**: 保存するのは作成者の platform と user ID だけで、ロールや user group は保存しません。実行時にポリシーを再評価するため、group やロールに依存するルールでは作成時に拒否されます。ポリシーでユーザーを直接許可してください。実行が始まった予約は取り消せません。
+
 - **Slack のフォーム**: メニューの **Schedule** (または `/<slashCommand> schedule`) で namespace を選ぶと、その workload を
   未チェックのチェックボックスで並べ、**Start in (hours)** (日本語表示は「起動までの時間」。今から予約時刻までの時間で、数分前に起動を始めます。最小 `0.25`) と
   **Run duration (hours)** (Ready になってから停止するまでの時間、空は workload の既定) を入力します。予約はその namespace に 1 件作成します。
