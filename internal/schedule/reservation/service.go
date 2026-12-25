@@ -32,8 +32,8 @@ const (
 	retention = 24 * time.Hour
 	// callTimeout bounds one load or save of the reservations of an env.
 	callTimeout = 10 * time.Second
-	// executionLease is how long an Executing claim holds before the next Tick releases it.
-	executionLease = 5 * time.Minute
+	// maxExecutionLease caps how long an Executing claim holds before the next Tick releases it.
+	maxExecutionLease = 5 * time.Minute
 )
 
 // Store is the part of the workload store the service needs.
@@ -290,11 +290,13 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 		}
 		var runs []Reservation
 		var notes []string
+		lease := s.executionLease()
 		err := s.update(ctx, c.Env, func(list []Reservation) ([]Reservation, error) {
 			kept := list[:0]
 			for _, r := range list {
-				if r.State == Executing && now.Sub(r.ExecutingAt) > executionLease {
-					r.State, r.ExecutingAt = Pending, time.Time{}
+				released := false
+				if r.State == Executing && now.Sub(r.ExecutingAt) > lease {
+					r.State, r.ExecutingAt, released = Pending, time.Time{}, true
 				}
 				if r.State == Executing {
 					kept = append(kept, r)
@@ -313,7 +315,7 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 						r.Reminded = true
 						notes = append(notes, reminderText(c.Env, r, start, s.settings.location(c.Env)))
 					}
-				case now.Sub(start) > s.settings.Grace:
+				case now.Sub(start) > s.settings.Grace+graceExtension(released, lease):
 					r.State, r.DoneAt = Missed, now.UTC()
 					r.Note = fmt.Sprintf("not started: the controller was unavailable until %s", now.UTC().Format(time.RFC3339))
 					notes = append(notes, missedText(c.Env, r, s.settings.location(c.Env)))
@@ -340,6 +342,22 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 		}
 		s.publish(c.Env)
 	}
+}
+
+// executionLease is the claim duration; it never exceeds Grace so a retry stays inside the grace window.
+func (s *Service) executionLease() time.Duration {
+	if g := s.settings.Grace; g > 0 && g < maxExecutionLease {
+		return g
+	}
+	return maxExecutionLease
+}
+
+// graceExtension lets a claim released after a restart run once more: it was claimed within Grace.
+func graceExtension(released bool, lease time.Duration) time.Duration {
+	if released {
+		return lease
+	}
+	return 0
 }
 
 // markDone records the outcome of an executed reservation. It runs after the starts, so a

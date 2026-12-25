@@ -544,3 +544,24 @@ func TestPersistence_FailedSaveKeepsMemoryAndPrunesAfterRetention(t *testing.T) 
 		t.Errorf("finished reservation kept past retention: %+v", list)
 	}
 }
+
+func TestTick_LeaseFollowsAShortGrace(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, allowAll, wl("terraria"))
+	at := t0.Add(time.Hour)
+	r := e.create(t, at, 0, "terraria")
+	s := settings()
+	s.Grace = 2 * time.Minute
+	e.svc = New(e.store, allowAll, s, WithNotifier(e.note), WithClock(e.clk.Now), WithRecorder(e.rec))
+	if got := e.svc.executionLease(); got != 2*time.Minute {
+		t.Fatalf("lease = %v, want it capped at grace", got)
+	}
+
+	e.store.keys.limited, e.store.keys.okSaves = true, 1
+	e.tick(at.Add(-4 * time.Minute))
+	e.store.keys.limited = false
+	e.tick(at.Add(-1*time.Minute - 30*time.Second))
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
+		t.Errorf("state %s, starts %v, want the claim retried within the grace window", got, e.store.starts)
+	}
+}
