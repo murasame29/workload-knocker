@@ -137,6 +137,11 @@ jobs:
           tls="$(render --set externalScaler.enabled=true --set externalScaler.tls.secretName=knocker-tls)"
           grep --fixed-strings --quiet 'name: EXTERNAL_SCALER_TLS_CERT' <<< "${tls}"
           grep --fixed-strings --quiet 'secretName: "knocker-tls"' <<< "${tls}"
+          mtls="$(render --set externalScaler.enabled=true --set externalScaler.tls.secretName=knocker-tls --set externalScaler.tls.requireClientCert=true)"
+          grep --fixed-strings --quiet 'name: EXTERNAL_SCALER_TLS_CLIENT_CA' <<< "${mtls}"
+          if render --set externalScaler.enabled=true --set externalScaler.tls.requireClientCert=true; then
+            echo 'requireClientCert without secretName was accepted' >&2; exit 1
+          fi
           if helm lint charts/workload-knocker --strict --values "${values}" \
             --set externalScaler.port=70000; then
             echo 'invalid external scaler port was accepted' >&2; exit 1

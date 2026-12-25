@@ -59,12 +59,15 @@ spec:
               value: {{ .Values.externalScaler.port | quote }}
             - name: EXTERNAL_SCALER_ADDRESS_MATCH
               value: {{ include "workload-knocker.fullname" . | quote }}
-            {{- with .Values.externalScaler.tls.secretName }}
+            {{- if and .Values.externalScaler.tls.requireClientCert (not .Values.externalScaler.tls.secretName) }}
+            {{- fail "externalScaler.tls.requireClientCert requires externalScaler.tls.secretName" }}
+            {{- end }}
+            {{- if .Values.externalScaler.tls.secretName }}
             - name: EXTERNAL_SCALER_TLS_CERT
               value: /etc/workload-knocker-external-scaler-tls/tls.crt
             - name: EXTERNAL_SCALER_TLS_KEY
               value: /etc/workload-knocker-external-scaler-tls/tls.key
-            {{- if $.Values.externalScaler.tls.requireClientCert }}
+            {{- if .Values.externalScaler.tls.requireClientCert }}
             - name: EXTERNAL_SCALER_TLS_CLIENT_CA
               value: /etc/workload-knocker-external-scaler-tls/ca.crt
             {{- end }}
