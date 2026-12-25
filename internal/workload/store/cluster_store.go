@@ -39,6 +39,7 @@ type ClusterStore struct {
 	workloads  map[string]*model.Workload // key: "namespace/name"
 	// reservations persists the one-off reservations of the env; nil when not wired (tests).
 	reservations k8s.KeyStore
+	pending      *preparedBoot
 }
 
 // SetReservationStore wires the persistence of the env's reservations.
@@ -256,9 +257,24 @@ func (s *ClusterStore) snapshot() []model.Workload {
 	return out
 }
 
-// Bootstrap is the one-time startup initialization.
-// It discovers workloads to build the registry, then restores state from the ConfigMap.
+// preparedBoot holds the result of Prepare until Activate applies it.
+type preparedBoot struct {
+	effects  []effect
+	snapshot map[string]k8s.StateEntry
+	persist  bool
+}
+
+// Bootstrap loads state, syncs and applies the effects (Prepare then Activate).
 func (s *ClusterStore) Bootstrap(ctx context.Context) error {
+	if err := s.Prepare(ctx); err != nil {
+		return err
+	}
+	s.Activate()
+	return nil
+}
+
+// Prepare loads state and syncs the registry without touching the actuator or persisted state.
+func (s *ClusterStore) Prepare(ctx context.Context) error {
 	entries, err := s.state.Load(ctx)
 	loaded := err == nil
 	if err != nil {
@@ -266,23 +282,33 @@ func (s *ClusterStore) Bootstrap(ctx context.Context) error {
 		entries = nil
 	}
 
-	registered, err := s.sync(ctx, entries)
+	registered, effects, err := s.plan(ctx, entries)
 	if err != nil {
 		return err
 	}
 
 	s.mu.Lock()
-	restored := s.restoreLocked(entries)
+	effects = append(effects, s.restoreLocked(entries)...)
 	snapshot := s.snapshotEntriesLocked()
 	s.mu.Unlock()
-	s.run(restored)
-	slog.Info("workload state restored", slog.String("cluster.name", s.cluster.Name), slog.String("cluster.env", s.cluster.Env))
 
 	// Persist only on a successful load, otherwise the saved state would be overwritten.
-	if registered && loaded {
-		s.persist(snapshot)
-	}
+	s.pending = &preparedBoot{effects: effects, snapshot: snapshot, persist: registered && loaded}
 	return nil
+}
+
+// Activate applies what Prepare computed: actuator effects and the state persist.
+func (s *ClusterStore) Activate() {
+	p := s.pending
+	if p == nil {
+		return
+	}
+	s.pending = nil
+	s.run(p.effects)
+	slog.Info("workload state restored", slog.String("cluster.name", s.cluster.Name), slog.String("cluster.env", s.cluster.Env))
+	if p.persist {
+		s.persist(p.snapshot)
+	}
 }
 
 // Reconcile re-discovers workloads and refreshes the registry.
@@ -303,9 +329,19 @@ func (s *ClusterStore) Reconcile(ctx context.Context) error {
 // sync refreshes the registry from the discovered workloads. known keys (already in the state
 // ConfigMap) skip the replicas read. It reports whether a running workload was registered.
 func (s *ClusterStore) sync(ctx context.Context, known map[string]k8s.StateEntry) (bool, error) {
+	registered, effects, err := s.plan(ctx, known)
+	if err != nil {
+		return false, err
+	}
+	s.run(effects)
+	return registered, nil
+}
+
+// plan updates the registry and returns the actuator effects without running them.
+func (s *ClusterStore) plan(ctx context.Context, known map[string]k8s.StateEntry) (bool, []effect, error) {
 	items, err := s.discoverer.Discover(ctx)
 	if err != nil {
-		return false, fmt.Errorf("discover workloads (cluster=%s): %w", s.cluster.Name, err)
+		return false, nil, fmt.Errorf("discover workloads (cluster=%s): %w", s.cluster.Name, err)
 	}
 
 	seen := make(map[string]struct{}, len(items))
@@ -334,8 +370,7 @@ func (s *ClusterStore) sync(ctx context.Context, known map[string]k8s.StateEntry
 	}
 	s.mu.Unlock()
 
-	s.run(effects)
-	return registered, nil
+	return registered, effects, nil
 }
 
 // readInitialReplicas reads the replicas of each newly discovered workload (no lock held).

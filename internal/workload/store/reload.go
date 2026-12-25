@@ -112,6 +112,7 @@ func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build Clus
 		if old, ok := oldStores[b.env]; ok {
 			m.dropStaleSeries(old, b.cs)
 		}
+		b.cs.Activate()
 	}
 	slices.Sort(res.Added)
 	slices.Sort(res.Removed)
@@ -136,7 +137,7 @@ func (m *MultiStore) buildAll(ctx context.Context, clusters []config.Cluster, ns
 			defer cancel()
 			b := builtStore{env: c.Env}
 			if b.cs, b.err = build(cctx, c, ns); b.err == nil {
-				if b.bootErr = b.cs.Bootstrap(cctx); b.bootErr == nil {
+				if b.bootErr = b.cs.Prepare(cctx); b.bootErr == nil {
 					m.metrics.SetReachable(c.Name, 1)
 				}
 			}

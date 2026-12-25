@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/murasame29/workload-knocker/internal/actuator"
 	"github.com/murasame29/workload-knocker/internal/cluster/k8s"
 	"github.com/murasame29/workload-knocker/internal/config"
 )
@@ -313,4 +314,79 @@ func TestReload_ExplicitDefaultActuatorKeepsStores(t *testing.T) {
 func regOf(ms *MultiStore) *config.Config {
 	reg, _ := ms.snapshot()
 	return reg
+}
+
+type recordingActuator struct {
+	actuator.Actuator
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *recordingActuator) Apply(ctx context.Context, w actuator.Workload, running bool) error {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return r.Actuator.Apply(ctx, w, running)
+}
+
+func (r *recordingActuator) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func TestReload_AbortedReloadDoesNotActivateOtherEnvs(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, m := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	rec := &recordingActuator{}
+	fb.objects["b"] = [][2]string{{"ns", "wb"}}
+	fb.objects["a"] = nil
+	base := fb.factory()
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		cs, err := base(ctx, c, ns)
+		if err != nil || c.Env != "b" {
+			return cs, err
+		}
+		rec.Actuator = cs.actuator
+		cs.actuator = rec
+		return cs, nil
+	}
+	fb.bootError["a"] = true
+
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+	if _, err := ms.Reload(context.Background(), newFakeRegistry(t, changed, testCluster("b")), build); err == nil {
+		t.Fatal("Reload succeeded although env a failed to bootstrap")
+	}
+	if n := rec.count(); n != 0 {
+		t.Errorf("env b actuator applied %d times before the reload was committed", n)
+	}
+	if _, ok := ms.storeFor("b"); ok {
+		t.Error("env b must not be swapped in by an aborted reload")
+	}
+	_ = m
+}
+
+func TestReload_CommittedReloadActivatesNewEnv(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}, "b": {{"ns", "wb"}}}, "a")
+	rec := &recordingActuator{}
+	base := fb.factory()
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		cs, err := base(ctx, c, ns)
+		if err != nil {
+			return nil, err
+		}
+		rec.Actuator = cs.actuator
+		cs.actuator = rec
+		return cs, nil
+	}
+	if _, err := ms.Reload(context.Background(), newFakeRegistry(t, testCluster("a"), testCluster("b")), build); err != nil {
+		t.Fatal(err)
+	}
+	if rec.count() == 0 {
+		t.Error("env b actuator must be applied once the reload commits")
+	}
 }
