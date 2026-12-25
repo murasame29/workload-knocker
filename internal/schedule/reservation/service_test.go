@@ -565,3 +565,23 @@ func TestTick_LeaseFollowsAShortGrace(t *testing.T) {
 		t.Errorf("state %s, starts %v, want the claim retried within the grace window", got, e.store.starts)
 	}
 }
+
+func TestTick_ReleasedClaimRunsDespiteTickJitter(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, allowAll, wl("terraria"))
+	at := t0.Add(time.Hour)
+	r := e.create(t, at, 0, "terraria")
+	s := settings()
+	s.Grace, s.TickInterval = 90*time.Second, time.Minute
+	e.svc = New(e.store, allowAll, s, WithNotifier(e.note), WithClock(e.clk.Now), WithRecorder(e.rec))
+
+	start := at.Add(-s.Warmup)
+	e.store.keys.limited, e.store.keys.okSaves = true, 1
+	e.tick(start.Add(80 * time.Second))
+	e.store.keys.limited = false
+	e.tick(start.Add(140 * time.Second))
+	e.tick(start.Add(200 * time.Second))
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
+		t.Errorf("state %s, starts %v, want the released claim retried after the grace window", got, e.store.starts)
+	}
+}

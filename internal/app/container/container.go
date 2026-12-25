@@ -183,7 +183,7 @@ func BuildServer(cfg *config.Env) (*dig.Container, error) {
 // Discord time zone.
 func newReservations(cfg *config.Env, ms *store.MultiStore, az authz.Authorizer, m metrics.MetricsManager, n *notify.Service, rt *rollout.Tracker, live *config.Holder) *reservation.Service {
 	settings := reservation.Settings{
-		Warmup: cfg.ReservationWarmup, Grace: cfg.ReservationGrace, Reminder: cfg.ReservationReminder, Run: cfg.RunDefaults(),
+		Warmup: cfg.ReservationWarmup, Grace: cfg.ReservationGrace, TickInterval: cfg.ReconcileInterval, Reminder: cfg.ReservationReminder, Run: cfg.RunDefaults(),
 		Location: func(env string) *time.Location {
 			if c, ok := live.ByEnv(env); ok {
 				return c.Frontends.Discord.Location()

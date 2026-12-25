@@ -68,6 +68,8 @@ type Settings struct {
 	Warmup time.Duration
 	// Grace is how long after the start time a reservation still runs (controller was down).
 	Grace time.Duration
+	// TickInterval is the period of Tick; a released claim may be noticed that much after its lease ends.
+	TickInterval time.Duration
 	// Reminder is how long before the start the reminder is posted; 0 disables it.
 	Reminder time.Duration
 	// Run are the run duration limits applied to the requested duration.
@@ -315,7 +317,7 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 						r.Reminded = true
 						notes = append(notes, reminderText(c.Env, r, start, s.settings.location(c.Env)))
 					}
-				case now.Sub(start) > s.settings.Grace+graceExtension(released, lease):
+				case now.Sub(start) > s.settings.Grace+graceExtension(released, lease+s.settings.TickInterval):
 					r.State, r.DoneAt = Missed, now.UTC()
 					r.Note = fmt.Sprintf("not started: the controller was unavailable until %s", now.UTC().Format(time.RFC3339))
 					notes = append(notes, missedText(c.Env, r, s.settings.location(c.Env)))
@@ -352,7 +354,8 @@ func (s *Service) executionLease() time.Duration {
 	return maxExecutionLease
 }
 
-// graceExtension lets a claim released after a restart run once more: it was claimed within Grace.
+// graceExtension lets a claim released after a restart run once more: it was claimed within Grace,
+// and its release is noticed up to one lease plus one tick later.
 func graceExtension(released bool, lease time.Duration) time.Duration {
 	if released {
 		return lease
