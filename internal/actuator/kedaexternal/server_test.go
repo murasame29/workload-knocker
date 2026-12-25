@@ -31,6 +31,17 @@ func TestNewServer_Validation(t *testing.T) {
 	}
 }
 
+func TestNewServer_ClientCARequiresTLS(t *testing.T) {
+	t.Parallel()
+
+	if _, err := NewServer(NewHub(), 9090, "", "", "ca.pem"); err == nil {
+		t.Error("client CA without cert/key must be rejected")
+	}
+	if _, err := NewServer(NewHub(), 9090, "c.pem", "k.pem", "missing-ca.pem"); err == nil {
+		t.Error("unreadable client CA must be rejected")
+	}
+}
+
 func TestServer_ShutdownStopsStart(t *testing.T) {
 	t.Parallel()
 
