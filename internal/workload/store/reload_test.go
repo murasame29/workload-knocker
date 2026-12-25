@@ -390,3 +390,48 @@ func TestReload_CommittedReloadActivatesNewEnv(t *testing.T) {
 		t.Error("env b actuator must be applied once the reload commits")
 	}
 }
+
+func TestReload_ExcludesStopUntilTheNewStoreIsActive(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	if err := ms.Start("a", "ns", "w", "u", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	base := fb.factory()
+	building, release := make(chan struct{}), make(chan struct{})
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		close(building)
+		<-release
+		return base(ctx, c, ns)
+	}
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), build)
+		reloaded <- err
+	}()
+	<-building
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- ms.Stop("a", "ns", "w") }()
+	select {
+	case <-stopped:
+		t.Fatal("Stop ran while the reload was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range ms.WorkloadsByNamespace("a", "ns") {
+		if w.Replicas != 0 {
+			t.Errorf("%s/%s replicas = %d, want the Stop to survive the reload", w.Namespace, w.Name, w.Replicas)
+		}
+	}
+}

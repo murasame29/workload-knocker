@@ -38,6 +38,9 @@ type builtStore struct {
 func (m *MultiStore) Reload(ctx context.Context, next *config.Config, build ClusterFactory) (ReloadResult, error) {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
+	// Exclude Start/Stop until Activate is done so no change is overwritten by a stale snapshot.
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 
 	oldReg, oldStores := m.snapshot()
 	var res ReloadResult
