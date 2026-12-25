@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 
@@ -23,11 +24,15 @@ type Backend struct {
 	lister  k8s.ScaledObjectLister
 	targets k8s.ScaleTargetReader // nil: Replicas reports actuator.ErrReplicasUnknown
 	hub     *Hub
+
+	mu      sync.Mutex
+	pending map[key]key // aliases computed by the latest Discover, published by Commit
 }
 
 var (
 	_ actuator.Discoverer = (*Backend)(nil)
 	_ actuator.Actuator   = (*Backend)(nil)
+	_ actuator.Committer  = (*Backend)(nil)
 )
 
 // New registers cluster c with hub and returns its Backend. targets may be nil, then newly
@@ -37,7 +42,7 @@ func New(c config.Cluster, lister k8s.ScaledObjectLister, targets k8s.ScaleTarge
 	return &Backend{cluster: c, lister: lister, targets: targets, hub: hub}
 }
 
-// Discover lists the ScaledObjects with an external trigger addressed to this controller for this cluster.
+// Discover (a pure computation; see Commit) lists the ScaledObjects with an external trigger addressed to this controller for this cluster.
 func (b *Backend) Discover(ctx context.Context) ([]actuator.Workload, error) {
 	items, err := b.lister.List(ctx)
 	if err != nil {
@@ -66,8 +71,20 @@ func (b *Backend) Discover(ctx context.Context) ([]actuator.Workload, error) {
 		aliases[key{so.Namespace, so.Name}] = key{w.Namespace, w.Name}
 		out = append(out, w)
 	}
-	b.hub.setAliases(b.cluster.Env, aliases)
+	b.mu.Lock()
+	b.pending = aliases
+	b.mu.Unlock()
 	return out, nil
+}
+
+// Commit publishes the aliases of the latest Discover to the shared hub.
+func (b *Backend) Commit() {
+	b.mu.Lock()
+	aliases := b.pending
+	b.mu.Unlock()
+	if aliases != nil {
+		b.hub.setAliases(b.cluster.Env, aliases)
+	}
 }
 
 // Replicas reads spec.replicas of the scale target.

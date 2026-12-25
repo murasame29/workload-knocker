@@ -53,6 +53,12 @@ type Discoverer interface {
 	Replicas(ctx context.Context, w Workload) (int32, error)
 }
 
+// Committer is implemented by a Discoverer whose Discover only computes: Commit publishes the
+// result of the latest Discover to shared state.
+type Committer interface {
+	Commit()
+}
+
 // Actuator applies the desired state of the workloads of one cluster.
 // Implementations must be safe for concurrent use and idempotent.
 type Actuator interface {

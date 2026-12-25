@@ -304,6 +304,7 @@ func (s *ClusterStore) Activate() {
 		return
 	}
 	s.pending = nil
+	s.commit()
 	s.run(p.effects)
 	slog.Info("workload state restored", slog.String("cluster.name", s.cluster.Name), slog.String("cluster.env", s.cluster.Env))
 	if p.persist {
@@ -333,8 +334,16 @@ func (s *ClusterStore) sync(ctx context.Context, known map[string]k8s.StateEntry
 	if err != nil {
 		return false, err
 	}
+	s.commit()
 	s.run(effects)
 	return registered, nil
+}
+
+// commit publishes what the latest Discover computed, when the discoverer needs it.
+func (s *ClusterStore) commit() {
+	if c, ok := s.discoverer.(actuator.Committer); ok {
+		c.Commit()
+	}
 }
 
 // plan updates the registry and returns the actuator effects without running them.

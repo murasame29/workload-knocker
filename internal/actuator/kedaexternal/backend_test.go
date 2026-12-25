@@ -181,3 +181,28 @@ func TestReplicas_UnknownWithoutReader(t *testing.T) {
 		t.Errorf("Replicas error = %v, want ErrReplicasUnknown", err)
 	}
 }
+
+func TestDiscover_DoesNotTouchTheHubUntilCommit(t *testing.T) {
+	t.Parallel()
+
+	md := map[string]string{"scalerAddress": testAddress, "cluster": "stg"}
+	kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
+	hub := NewHub()
+	be := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, hub, nil)
+	if _, err := be.Discover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hub.mu.Lock()
+	before := len(hub.clusters["stg"].aliases)
+	hub.mu.Unlock()
+	if before != 0 {
+		t.Fatalf("Discover published %d aliases before Commit", before)
+	}
+	be.Commit()
+	hub.mu.Lock()
+	after := len(hub.clusters["stg"].aliases)
+	hub.mu.Unlock()
+	if after != 1 {
+		t.Errorf("aliases after Commit = %d, want 1", after)
+	}
+}
