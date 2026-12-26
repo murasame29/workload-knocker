@@ -435,3 +435,47 @@ func TestReload_ExcludesStopUntilTheNewStoreIsActive(t *testing.T) {
 		}
 	}
 }
+
+func TestReload_ExcludesReconcileUntilTheNewStoreIsActive(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	oldStore, _ := ms.storeFor("a")
+	base := fb.factory()
+	building, release := make(chan struct{}), make(chan struct{})
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		close(building)
+		<-release
+		return base(ctx, c, ns)
+	}
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), build)
+		reloaded <- err
+	}()
+	<-building
+
+	reconciled := make(chan error, 2)
+	go func() { reconciled <- ms.Reconcile(context.Background(), "a") }()
+	go func() { reconciled <- ms.ReconcileAll(context.Background()) }()
+	select {
+	case <-reconciled:
+		t.Fatal("Reconcile ran while the reload was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-reconciled; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cur, _ := ms.storeFor("a"); cur == oldStore {
+		t.Error("the reload must have replaced the store")
+	}
+}

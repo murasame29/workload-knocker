@@ -28,7 +28,7 @@ type MultiStore struct {
 	// mu guards registry and stores; both are replaced wholesale by Reload, never mutated in place.
 	mu       sync.RWMutex
 	reloadMu sync.Mutex
-	// opMu keeps Start/Stop operations out of a whole Reload (Prepare to Activate).
+	// opMu keeps Start/Stop/Reconcile operations out of a whole Reload (Prepare to Activate).
 	opMu           sync.RWMutex
 	registry       *config.Config
 	stores         map[string]*ClusterStore // key = Cluster.Env
@@ -280,6 +280,8 @@ func (m *MultiStore) StopAll(ctx context.Context, allow model.StopFilter) model.
 
 // Reconcile calls reconcile on the given cluster. Error if the cluster is absent.
 func (m *MultiStore) Reconcile(ctx context.Context, env string) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return fmt.Errorf("cluster %q not found", env)
@@ -289,6 +291,8 @@ func (m *MultiStore) Reconcile(ctx context.Context, env string) error {
 
 // ReconcileAll reconciles all clusters in parallel; one failure does not stop the rest.
 func (m *MultiStore) ReconcileAll(ctx context.Context) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	_, stores := m.snapshot()
 	g, gctx := errgroup.WithContext(ctx)
 	for key, cs := range stores {
