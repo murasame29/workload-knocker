@@ -26,8 +26,10 @@ type RestConfigSource interface {
 // MultiStore aggregates all ClusterStores in *config.Config and implements model.WorkloadStore.
 type MultiStore struct {
 	// mu guards registry and stores; both are replaced wholesale by Reload, never mutated in place.
-	mu             sync.RWMutex
-	reloadMu       sync.Mutex
+	mu       sync.RWMutex
+	reloadMu sync.Mutex
+	// opMu keeps Start/Stop/Reconcile operations out of a whole Reload (Prepare to Activate).
+	opMu           sync.RWMutex
 	registry       *config.Config
 	stores         map[string]*ClusterStore // key = Cluster.Env
 	metrics        metrics.MetricsManager
@@ -197,6 +199,8 @@ func (m *MultiStore) WorkloadsByNamespace(env, ns string) []*model.Workload {
 
 // Start sets the workload of the given cluster / ns / name to running.
 func (m *MultiStore) Start(env, ns, name, user string, stopAt time.Time) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return model.ErrWorkloadNotFound
@@ -206,6 +210,8 @@ func (m *MultiStore) Start(env, ns, name, user string, stopAt time.Time) error {
 
 // StartReserved starts a workload for a reservation (see ClusterStore.StartReserved).
 func (m *MultiStore) StartReserved(env, ns, name, user string, stopAt time.Time, reservationID string) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return model.ErrWorkloadNotFound
@@ -215,6 +221,8 @@ func (m *MultiStore) StartReserved(env, ns, name, user string, stopAt time.Time,
 
 // SetStopAt moves the auto-stop of a running workload of the given cluster.
 func (m *MultiStore) SetStopAt(env, ns, name string, stopAt time.Time) bool {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return false
@@ -224,6 +232,8 @@ func (m *MultiStore) SetStopAt(env, ns, name string, stopAt time.Time) bool {
 
 // Stop sets the workload of the given cluster / ns / name to stopped.
 func (m *MultiStore) Stop(env, ns, name string) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return model.ErrWorkloadNotFound
@@ -234,6 +244,8 @@ func (m *MultiStore) Stop(env, ns, name string) error {
 // StopAll runs StopAll on all registered clusters in parallel, stopping only what allow accepts.
 // One cluster failing does not affect the others. The per-cluster timeout is m.stopAllTimeout.
 func (m *MultiStore) StopAll(ctx context.Context, allow model.StopFilter) model.StopAllResult {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	_, stores := m.snapshot()
 	var mu sync.Mutex
 	result := model.StopAllResult{
@@ -268,6 +280,8 @@ func (m *MultiStore) StopAll(ctx context.Context, allow model.StopFilter) model.
 
 // Reconcile calls reconcile on the given cluster. Error if the cluster is absent.
 func (m *MultiStore) Reconcile(ctx context.Context, env string) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	cs, ok := m.storeFor(env)
 	if !ok {
 		return fmt.Errorf("cluster %q not found", env)
@@ -277,6 +291,8 @@ func (m *MultiStore) Reconcile(ctx context.Context, env string) error {
 
 // ReconcileAll reconciles all clusters in parallel; one failure does not stop the rest.
 func (m *MultiStore) ReconcileAll(ctx context.Context) error {
+	m.opMu.RLock()
+	defer m.opMu.RUnlock()
 	_, stores := m.snapshot()
 	g, gctx := errgroup.WithContext(ctx)
 	for key, cs := range stores {

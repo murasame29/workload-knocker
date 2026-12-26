@@ -24,7 +24,8 @@ type Hook interface {
 }
 
 // Loop implements server.Lifecycle: it reconciles every cluster each interval.
-// A tick is skipped while the previous one is still running.
+// A tick that arrives while the previous one is running is coalesced into one extra tick
+// that runs right after it, so hooks (reservations) never wait for the next interval.
 type Loop struct {
 	src      Source
 	metrics  metrics.MetricsManager
@@ -37,6 +38,7 @@ type Loop struct {
 
 	mu      sync.Mutex
 	running bool
+	pending bool
 	wg      sync.WaitGroup
 }
 
@@ -91,8 +93,9 @@ func (l *Loop) Shutdown(ctx context.Context) error {
 func (l *Loop) launch(ctx context.Context) {
 	l.mu.Lock()
 	if l.running {
+		l.pending = true
 		l.mu.Unlock()
-		slog.Debug("reconcile tick skipped", slog.String("reason", "previous tick still running"))
+		slog.Debug("reconcile tick coalesced", slog.String("reason", "previous tick still running"))
 		return
 	}
 	l.running = true
@@ -101,12 +104,17 @@ func (l *Loop) launch(ctx context.Context) {
 
 	go func() {
 		defer l.wg.Done()
-		defer func() {
+		for {
+			l.tick(ctx)
 			l.mu.Lock()
-			l.running = false
+			if !l.pending || ctx.Err() != nil {
+				l.pending, l.running = false, false
+				l.mu.Unlock()
+				return
+			}
+			l.pending = false
 			l.mu.Unlock()
-		}()
-		l.tick(ctx)
+		}
 	}()
 }
 

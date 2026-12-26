@@ -61,12 +61,13 @@ func ref(md map[string]string) *pb.ScaledObjectRef {
 	return &pb.ScaledObjectRef{Name: "so", Namespace: "ns", ScalerMetadata: md}
 }
 
-var explicitMD = map[string]string{"cluster": "stg", "workload": "app"}
+var explicitMD = map[string]string{"cluster": "stg"}
 
 func newTestHub(m metrics.MetricsManager) *Hub {
 	hub := NewHub()
 	hub.keepalive = time.Hour
 	hub.register(config.Cluster{Env: "stg", Name: "stg-cluster"}, m)
+	hub.setAliases("stg", map[key]key{{"ns", "so"}: {"ns", "app"}})
 	return hub
 }
 
@@ -286,5 +287,53 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met in time")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStreamIsActive_RejectsUndiscoveredScaledObject(t *testing.T) {
+	t.Parallel()
+
+	c := startKEDA(t, newTestHub(nil))
+	other := &pb.ScaledObjectRef{Name: "ghost", Namespace: "ns", ScalerMetadata: explicitMD}
+	s, err := c.StreamIsActive(t.Context(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Recv(); status.Code(err) != codes.NotFound {
+		t.Errorf("Recv code = %v, want NotFound", status.Code(err))
+	}
+}
+
+func TestStreamIsActive_RefusesBeyondTheCap(t *testing.T) {
+	t.Parallel()
+
+	hub := newTestHub(nil)
+	hub.maxStreams = 1
+	hub.setRunning("stg", key{"ns", "app"}, true)
+	c := startKEDA(t, hub)
+
+	first, err := c.StreamIsActive(t.Context(), ref(explicitMD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recv(t, first)
+	second, err := c.StreamIsActive(t.Context(), ref(explicitMD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Recv(); status.Code(err) != codes.ResourceExhausted {
+		t.Errorf("Recv code = %v, want ResourceExhausted", status.Code(err))
+	}
+}
+
+func TestIsActive_MetadataCannotSelectAnotherWorkload(t *testing.T) {
+	t.Parallel()
+
+	hub := newTestHub(nil)
+	hub.setRunning("stg", key{"secret-ns", "db"}, true)
+	c := startKEDA(t, hub)
+	md := map[string]string{"cluster": "stg", "namespace": "secret-ns", "workload": "db"}
+	if _, err := c.IsActive(t.Context(), ref(md)); status.Code(err) != codes.NotFound {
+		t.Errorf("IsActive code = %v, want NotFound", status.Code(err))
 	}
 }

@@ -26,6 +26,18 @@ type StopAllHandler struct {
 	authz   authz.Authorizer
 	audit   audit.Recorder
 	opts    settings
+	source  audit.Source
+}
+
+// NightlyStopHandler handles /api/v1/nightly-stop: stop-all attributed to the nightly job.
+// Its caller is authenticated by a dedicated token, never by a request header.
+type NightlyStopHandler struct{ *StopAllHandler }
+
+// NewNightly constructs the handler of the nightly stop route.
+func NewNightly(store stopAllStore, m metrics.MetricsManager, az authz.Authorizer, opts ...Option) *NightlyStopHandler {
+	h := New(store, m, az, opts...)
+	h.source = audit.SourceNightlyStop
+	return &NightlyStopHandler{h}
 }
 
 // stopAllStore is the part of the workload store stop-all needs.
@@ -36,7 +48,7 @@ type stopAllStore interface {
 
 // New constructs a StopAllHandler; az decides which workloads the api subject may stop.
 func New(store stopAllStore, m metrics.MetricsManager, az authz.Authorizer, opts ...Option) *StopAllHandler {
-	return &StopAllHandler{store: store, metrics: m, authz: az, audit: audit.NewSlog(), opts: newSettings(opts)}
+	return &StopAllHandler{store: store, metrics: m, authz: az, audit: audit.NewSlog(), opts: newSettings(opts), source: audit.SourceAPI}
 }
 
 // stopAllResponse is the JSON schema of the HTTP response.
@@ -193,7 +205,7 @@ func (h *StopAllHandler) announce(r *http.Request, running []model.Workload, res
 		}
 		byEnv[w.Env] = append(byEnv[w.Env], notify.Workload{Namespace: w.Namespace, Name: w.Name})
 	}
-	actor := string(sourceOf(r))
+	actor := string(h.source)
 	if actor == string(audit.SourceAPI) {
 		actor = apiActor
 	}
@@ -211,7 +223,7 @@ func (h *StopAllHandler) announce(r *http.Request, running []model.Workload, res
 
 // recordAll emits one event per workload that was running when the request arrived.
 func (h *StopAllHandler) recordAll(r *http.Request, running []model.Workload, result model.StopAllResult, clusterNames map[string]string) {
-	requestID, source := audit.NewRequestID(), sourceOf(r)
+	requestID, source := audit.NewRequestID(), h.source
 	for _, w := range running {
 		rec := audit.Record{
 			Event: audit.WorkloadStopAll, Source: source, RequestID: requestID, EndUser: audit.EndUserAPI,

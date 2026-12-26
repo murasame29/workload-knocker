@@ -34,6 +34,7 @@ type Backend struct {
 var (
 	_ actuator.Discoverer = (*Backend)(nil)
 	_ actuator.Actuator   = (*Backend)(nil)
+	_ actuator.Committer  = (*Backend)(nil)
 )
 
 // New combines members; earlier members win when several discover the same workload.
@@ -98,6 +99,15 @@ func (b *Backend) Discover(ctx context.Context) ([]actuator.Workload, error) {
 		out[i] = f.w
 	}
 	return out, nil
+}
+
+// Commit commits the members that need it.
+func (b *Backend) Commit() {
+	for _, m := range b.members {
+		if c, ok := m.Discoverer.(actuator.Committer); ok {
+			c.Commit()
+		}
+	}
 }
 
 func (b *Backend) reportConflict(k, kept, ignored string) {

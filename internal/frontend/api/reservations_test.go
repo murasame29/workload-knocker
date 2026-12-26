@@ -30,7 +30,7 @@ func (f *fakeReservations) Create(_ context.Context, req reservation.CreateReque
 	return reservation.Reservation{ID: "r1", Namespace: req.Namespace, Workloads: req.Workloads, At: req.At, Duration: req.Duration, State: reservation.Pending, Creator: reservation.CreatorOf(req.Subject)}, nil
 }
 
-func (f *fakeReservations) List(context.Context, string) ([]reservation.Reservation, error) {
+func (f *fakeReservations) ListFor(context.Context, authz.Subject, string) ([]reservation.Reservation, error) {
 	return f.list, f.err
 }
 

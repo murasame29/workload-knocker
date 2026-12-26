@@ -23,7 +23,7 @@ func TestNewServer_Validation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := NewServer(NewHub(), tc.port, tc.cert, tc.key)
+			_, err := NewServer(NewHub(), tc.port, tc.cert, tc.key, "")
 			if (err == nil) != tc.wantOK {
 				t.Errorf("NewServer error = %v, want ok=%v", err, tc.wantOK)
 			}
@@ -31,10 +31,21 @@ func TestNewServer_Validation(t *testing.T) {
 	}
 }
 
+func TestNewServer_ClientCARequiresTLS(t *testing.T) {
+	t.Parallel()
+
+	if _, err := NewServer(NewHub(), 9090, "", "", "ca.pem"); err == nil {
+		t.Error("client CA without cert/key must be rejected")
+	}
+	if _, err := NewServer(NewHub(), 9090, "c.pem", "k.pem", "missing-ca.pem"); err == nil {
+		t.Error("unreadable client CA must be rejected")
+	}
+}
+
 func TestServer_ShutdownStopsStart(t *testing.T) {
 	t.Parallel()
 
-	s, err := NewServer(NewHub(), 38091, "", "")
+	s, err := NewServer(NewHub(), 38091, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

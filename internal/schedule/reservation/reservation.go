@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/murasame29/workload-knocker/internal/policy/authz"
@@ -19,6 +18,8 @@ type State string
 const (
 	// Pending waits for its start time.
 	Pending State = "pending"
+	// Executing is claimed by a Tick that is starting its workloads; it cannot be cancelled.
+	Executing State = "executing"
 	// Started had at least one workload started.
 	Started State = "started"
 	// Failed reached its start time but no workload could be started; see Note.
@@ -30,7 +31,7 @@ const (
 )
 
 // States lists every state, for metrics.
-var States = []State{Pending, Started, Failed, Missed, Cancelled}
+var States = []State{Pending, Executing, Started, Failed, Missed, Cancelled}
 
 // Reservation is one requested start.
 type Reservation struct {
@@ -48,27 +49,28 @@ type Reservation struct {
 	Reminded bool `json:"reminded,omitempty"`
 	// Note explains a Failed or Missed state, or lists the workloads that could not start.
 	Note string `json:"note,omitempty"`
+	// ExecutingAt is when a Tick claimed the reservation; an old claim is released so a crash cannot strand it.
+	ExecutingAt time.Time `json:"executingAt,omitzero"`
 	// DoneAt is when the reservation left Pending; finished ones are dropped after a retention.
 	DoneAt time.Time `json:"doneAt,omitzero"`
 }
 
 // Creator is who made the reservation; authorization is checked again with it at execution.
+// Only the immutable identity is stored: roles and user groups are never persisted, so a revoked
+// membership cannot keep authorizing a queued start.
 type Creator struct {
 	Platform authz.Platform `json:"platform"`
 	User     string         `json:"user,omitempty"`
-	// Groups are the roles or user groups at creation (chat platforms send them with each
-	// interaction only, so execution re-checks with these).
-	Groups []string `json:"groups,omitempty"`
 }
 
 // CreatorOf returns the Creator of a subject.
 func CreatorOf(s authz.Subject) Creator {
-	return Creator{Platform: s.Platform, User: s.User, Groups: slices.Clone(s.Groups)}
+	return Creator{Platform: s.Platform, User: s.User}
 }
 
-// Subject rebuilds the authorization subject of the creator.
+// Subject rebuilds the authorization subject of the creator, without groups.
 func (c Creator) Subject() authz.Subject {
-	return authz.Subject{Platform: c.Platform, User: c.User, Groups: slices.Clone(c.Groups)}
+	return authz.Subject{Platform: c.Platform, User: c.User}
 }
 
 // Is reports whether s is the creator.

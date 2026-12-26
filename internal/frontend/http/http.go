@@ -1,5 +1,5 @@
 // Package httpserver implements the HTTP server exposing /metrics, the probes and
-// /api/v1/{start,extend,stop-all,workloads,reservations} as a server.Lifecycle.
+// /api/v1/{start,extend,stop-all,nightly-stop,workloads,reservations} as a server.Lifecycle.
 package httpserver
 
 import (
@@ -9,9 +9,19 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
 const componentName = "http"
+
+// Connection limits. The write timeout leaves room for a stop-all across several clusters.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	writeTimeout      = 2 * time.Minute
+	idleTimeout       = 60 * time.Second
+	maxHeaderBytes    = 64 << 10
+)
 
 // Server wraps net/http.Server to satisfy server.Lifecycle.
 //
@@ -24,7 +34,7 @@ type Server struct {
 }
 
 // New returns a Server with metrics, probes and the API handlers registered on the mux.
-func New(port int, metricsHandler http.Handler, stopAllHandler, startHandler, extendHandler, workloadsHandler, reservationsHandler http.Handler) *Server {
+func New(port int, metricsHandler http.Handler, stopAllHandler, nightlyStopHandler, startHandler, extendHandler, workloadsHandler, reservationsHandler http.Handler) *Server {
 	s := &Server{}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metricsHandler)
@@ -32,14 +42,20 @@ func New(port int, metricsHandler http.Handler, stopAllHandler, startHandler, ex
 	mux.HandleFunc("/healthz", s.handleLive)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/api/v1/stop-all", stopAllHandler)
+	mux.Handle("/api/v1/nightly-stop", nightlyStopHandler)
 	mux.Handle("/api/v1/start", startHandler)
 	mux.Handle("/api/v1/extend", extendHandler)
 	mux.Handle("/api/v1/workloads", workloadsHandler)
 	mux.Handle("/api/v1/reservations", reservationsHandler)
 	mux.Handle("/api/v1/reservations/", reservationsHandler)
 	s.server = &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: mux,
+		Addr:              fmt.Sprintf(":%d", port),
+		Handler:           mux,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	return s
 }

@@ -22,7 +22,7 @@ const reservationsPath = "/api/v1/reservations"
 // Reservations is the part of reservation.Service the handler needs.
 type Reservations interface {
 	Create(ctx context.Context, req reservation.CreateRequest) (reservation.Reservation, error)
-	List(ctx context.Context, env string) ([]reservation.Reservation, error)
+	ListFor(ctx context.Context, sub authz.Subject, env string) ([]reservation.Reservation, error)
 	Cancel(ctx context.Context, env, id string, sub authz.Subject, source audit.Source) (reservation.Reservation, error)
 }
 
@@ -93,10 +93,15 @@ func (h *ReservationsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 func (h *ReservationsHandler) create(w http.ResponseWriter, r *http.Request) {
 	var req reservationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("invalid request body: %v", err), http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
+	names, ok := normalizeNames(req.Workloads)
+	if !ok {
+		http.Error(w, "too many workloads", http.StatusBadRequest)
+		return
+	}
+	req.Workloads = names
 	if req.Env == "" || req.Namespace == "" || req.At == "" {
 		http.Error(w, "env, namespace and at are required", http.StatusBadRequest)
 		return
@@ -128,7 +133,7 @@ func (h *ReservationsHandler) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "env is required", http.StatusBadRequest)
 		return
 	}
-	list, err := h.svc.List(r.Context(), env)
+	list, err := h.svc.ListFor(r.Context(), authz.APISubject, env)
 	if err != nil {
 		reservationError(w, err)
 		return

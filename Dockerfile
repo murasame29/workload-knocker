@@ -4,7 +4,7 @@ ARG GO_LICENSES_VERSION=v2.0.1
 
 # build: runs on the builder's own platform and cross-compiles for the target, so a
 # multi-arch build needs no QEMU (the binary is pure Go and the runtime stage runs nothing).
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-${DEBIAN_VERSION} AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-${DEBIAN_VERSION}@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG GO_LICENSES_VERSION
@@ -47,7 +47,7 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build \
     cp LICENSE NOTICE /build/licenses/workload-knocker/
 
 # prod
-FROM gcr.io/distroless/static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /app
 COPY --from=build --chmod=755 /build/main /app/main
 COPY --from=build /build/licenses /licenses

@@ -171,7 +171,7 @@ Kubernetes の ConfigMap 更新 (`..data` シンボリックリンクの差し�
 - 有効な変更はアトミックに反映され、要約をログに出します。処理中のリクエストは旧設定のまま完了します。
 - 不正な変更 (パース/検証エラー、ファイル削除) は拒否します。旧設定を維持し、エラーログと `result="error"` を記録します。
 - Registry: cluster の追加・削除・変更に対応します。追加/変更された cluster は反映前に構築と bootstrap (各 30 秒) を行います。
-  変更した cluster の bootstrap に失敗した場合は旧接続を維持して warning を出します。追加した cluster の bootstrap に失敗した場合は、
+  変更した cluster の bootstrap に失敗した場合は reload 全体を中止してエラーを出し、以前の registry と接続を維持します (次の変更で再試行されます)。追加した cluster の bootstrap に失敗した場合は、
   起動時と同様に `cluster_reachable=0` のまま保持します。削除した cluster は slash command の解決から外れ、
   `workload_knocker_activation` と `workload_knocker_cluster_reachable` の系列も削除します。slash command は常に最新の Registry で解決します。
   `notifyChannel` の変更は再起動なしで次のメッセージから反映します。
@@ -460,6 +460,8 @@ start には実行時間を付けられます。コントローラは workload �
 単発の予約で、workload を**指定した時刻に Ready に**できます。Discord / Slack の `/<command> schedule` か
 [`POST /api/v1/reservations`](#apiv1reservations) で作ります。
 
+- **認可**: 保存するのは作成者の platform と user ID だけで、ロールや user group は保存しません。実行時にポリシーを再評価するため、group やロールに依存するルールでは作成時に拒否されます。ポリシーでユーザーを直接許可してください。実行が始まった予約は取り消せません。
+
 - **Slack のフォーム**: メニューの **Schedule** (または `/<slashCommand> schedule`) で namespace を選ぶと、その workload を
   未チェックのチェックボックスで並べ、**Start in (hours)** (日本語表示は「起動までの時間」。今から予約時刻までの時間で、数分前に起動を始めます。最小 `0.25`) と
   **Run duration (hours)** (Ready になってから停止するまでの時間、空は workload の既定) を入力します。予約はその namespace に 1 件作成します。
@@ -495,8 +497,9 @@ Helm chart は controller の環境変数 `OPERATION_MODE` と `API_TOKEN` を�
 | `scheduled-stop` | 可 | 不可 (`403`。夜間 CronJob が停止) | 必須 (`enabled: true`) |
 | `off` | 可 | 不可 | 有効化不可 |
 
-`nightlyStop.enabled` が true の場合は CronJob が `/api/v1/stop-all` を呼ぶため、`api.tokenSecret.name` が必須です。
-それ以外は任意です。REST API を使わない場合は空にすると `API_TOKEN` を出力せず、`/api/v1/*` は
+`nightlyStop.enabled` が true の場合は `nightlyStop.tokenSecret.name` が必須です。CronJob は専用トークン
+(`NIGHTLY_STOP_TOKEN`、API トークンと別の値) で `/api/v1/nightly-stop` を呼ぶため、`scheduled-stop` でも夜間停止が動き、API トークンでは停止できません。
+`api.tokenSecret.name` は任意です。REST API を使わない場合は空にすると `API_TOKEN` を出力せず、`/api/v1/*` は
 `503` (fail closed) を返し、チャットからの操作はそのまま使えます。API を使う場合はインストール前に Secret を作成します。
 
 ```sh
@@ -506,9 +509,10 @@ kubectl create secret generic workload-knocker-api \
 ```
 
 `nightlyStop` は、クラスタ内 Service へ `Authorization: Bearer <token>` 付きで
-`POST /api/v1/stop-all` を送る CronJob を作成し (監査ログの source 用に `X-Workload-Knocker-Source: nightly-stop` ヘッダー付き)、2xx 以外は失敗として扱います。
+`POST /api/v1/nightly-stop` を送る CronJob を作成し (監査ログの source は `nightly-stop`)、2xx 以外は失敗として扱います。
+`/api/v1/nightly-stop` は `stop-all` と同じ動作で、mode `off` では使えません。
 
-既定では起動中の workload をすべて停止します。`nightlyStop.skipReserved: true` にすると `/api/v1/stop-all?skip=reserved` を呼び、
+既定では起動中の workload をすべて停止します。`nightlyStop.skipReserved: true` にすると `/api/v1/nightly-stop?skip=reserved` を呼び、
 [予約](#予約)で起動した実行は止めずに残します。残した実行は稼働時間の終わりに停止し、workload に既定の稼働時間がなければ動き続けます。
 予約で起動した実行も、一度停止するか、チャットや API から起動し直すと通常の実行として扱います。
 
@@ -526,7 +530,7 @@ kubectl create secret generic workload-knocker-api \
 | `nightlyStop.image` | `curlimages/curl` (digest 固定) |
 
 不正な組み合わせ (未知の `mode`、CronJob なしの `scheduled-stop`、CronJob ありの `off`、
-`api.tokenSecret.name` なしの CronJob) は `helm template` / `helm install` で失敗します。
+`nightlyStop.tokenSecret.name` なしの CronJob、または API トークンと同じ key を使う CronJob) は `helm template` / `helm install` で失敗します。
 
 ## HTTP API
 
@@ -631,8 +635,8 @@ triggers:
     metadata:
       scalerAddress: workload-knocker.workload-control.svc:9090
       cluster: stg            # clusters[].env (必須)
-      namespace: my-ns        # 任意。既定は ScaledObject の namespace
-      workload: my-app        # 任意。既定は scale target の名前
+      namespace: my-ns        # 任意。指定する場合は ScaledObject の namespace と一致させる
+      workload: my-app        # 任意。指定する場合は scale target の名前と一致させる
 ```
 
 - `external-push` (または `external`) trigger を持ち、`scalerAddress` が `EXTERNAL_SCALER_ADDRESS_MATCH` を含み、`cluster` が
@@ -640,7 +644,10 @@ triggers:
 - 起動すべき状態の間 active です。`IsActive` とストリームがその状態を返し、メトリクス `workload_knocker_running` は起動中 `1`、
   停止中 `0` (target は `1`) です。
 - `StreamIsActive` はストリーム開始時、start / stop のたび、そして keepalive として 30 秒ごとに push します。
-- このポートに認証はありません。cluster 内部に留めてください (ClusterIP の Service)。TLS は `externalScaler.tls.secretName` に
+- ScaledObject 自身と異なる `namespace` / `workload` を持つ trigger は警告を出して管理対象外になります。リクエストで別の workload を選ぶことはできません。
+- 同時に開ける stream は最大 256 で、未検出の ScaledObject への stream は `NotFound` で拒否します。
+- chart の `networkPolicy` (既定で有効) は、HTTP と scaler のポートを release の namespace と `networkPolicy.allowedNamespaces` (既定 `keda`、`monitoring`) からだけ許可します。
+- `externalScaler.tls.requireClientCert: true` で TLS Secret の `ca.crt` が署名したクライアント証明書を必須にできます (mTLS、`EXTERNAL_SCALER_TLS_CLIENT_CA`)。無効の間はこのポートに認証はありません。cluster 内部に留めてください (ClusterIP の Service)。TLS は `externalScaler.tls.secretName` に
   `kubernetes.io/tls` Secret (cert-manager 可) を指定し、KEDA 側は `TriggerAuthentication` の `caCert` (必要なら
   `tlsClientCert` / `tlsClientKey`) で CA を渡します。
 - コントローラの再起動中、KEDA はストリームが再接続するまで最後の状態を保ちます。コントローラがまだ知らない workload への

@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/murasame29/workload-knocker/internal/actuator"
 	"github.com/murasame29/workload-knocker/internal/cluster/k8s"
 	"github.com/murasame29/workload-knocker/internal/config"
 )
@@ -89,7 +90,7 @@ func TestReload_AddsCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(res.Added, []string{"b"}) || len(res.Removed)+len(res.Changed)+len(res.Kept) != 0 {
+	if !slices.Equal(res.Added, []string{"b"}) || len(res.Removed)+len(res.Changed) != 0 {
 		t.Errorf("result = %+v, want only b added", res)
 	}
 	if after, _ := ms.storeFor("a"); after != before {
@@ -171,7 +172,7 @@ func TestReload_RenamedClusterDropsOldNameSeries(t *testing.T) {
 	}
 }
 
-func TestReload_ChangedClusterBootstrapFailureKeepsOldStore(t *testing.T) {
+func TestReload_ChangedClusterBootstrapFailureAbortsTheReload(t *testing.T) {
 	t.Parallel()
 
 	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
@@ -180,12 +181,12 @@ func TestReload_ChangedClusterBootstrapFailureKeepsOldStore(t *testing.T) {
 
 	changed := testCluster("a")
 	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
-	res, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), fb.factory())
-	if err != nil {
-		t.Fatal(err)
+	next := newFakeRegistry(t, changed)
+	if _, err := ms.Reload(context.Background(), next, fb.factory()); err == nil {
+		t.Fatal("Reload succeeded although the changed backend could not bootstrap")
 	}
-	if !slices.Equal(res.Kept, []string{"a"}) || len(res.Changed) != 0 {
-		t.Errorf("result = %+v, want a kept", res)
+	if got, _ := regOf(ms).ByEnv("a"); got.SameBackend(changed) {
+		t.Error("the registry must keep describing the old backend")
 	}
 	if after, _ := ms.storeFor("a"); after != before {
 		t.Error("old store must be kept when the new one cannot bootstrap")
@@ -307,5 +308,174 @@ func TestReload_ExplicitDefaultActuatorKeepsStores(t *testing.T) {
 	}
 	if !res.Empty() || len(fb.builds) != 0 {
 		t.Errorf("result = %+v builds = %v, want no store churn", res, fb.builds)
+	}
+}
+
+func regOf(ms *MultiStore) *config.Config {
+	reg, _ := ms.snapshot()
+	return reg
+}
+
+type recordingActuator struct {
+	actuator.Actuator
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *recordingActuator) Apply(ctx context.Context, w actuator.Workload, running bool) error {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return r.Actuator.Apply(ctx, w, running)
+}
+
+func (r *recordingActuator) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func TestReload_AbortedReloadDoesNotActivateOtherEnvs(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, m := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	rec := &recordingActuator{}
+	fb.objects["b"] = [][2]string{{"ns", "wb"}}
+	fb.objects["a"] = nil
+	base := fb.factory()
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		cs, err := base(ctx, c, ns)
+		if err != nil || c.Env != "b" {
+			return cs, err
+		}
+		rec.Actuator = cs.actuator
+		cs.actuator = rec
+		return cs, nil
+	}
+	fb.bootError["a"] = true
+
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+	if _, err := ms.Reload(context.Background(), newFakeRegistry(t, changed, testCluster("b")), build); err == nil {
+		t.Fatal("Reload succeeded although env a failed to bootstrap")
+	}
+	if n := rec.count(); n != 0 {
+		t.Errorf("env b actuator applied %d times before the reload was committed", n)
+	}
+	if _, ok := ms.storeFor("b"); ok {
+		t.Error("env b must not be swapped in by an aborted reload")
+	}
+	_ = m
+}
+
+func TestReload_CommittedReloadActivatesNewEnv(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}, "b": {{"ns", "wb"}}}, "a")
+	rec := &recordingActuator{}
+	base := fb.factory()
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		cs, err := base(ctx, c, ns)
+		if err != nil {
+			return nil, err
+		}
+		rec.Actuator = cs.actuator
+		cs.actuator = rec
+		return cs, nil
+	}
+	if _, err := ms.Reload(context.Background(), newFakeRegistry(t, testCluster("a"), testCluster("b")), build); err != nil {
+		t.Fatal(err)
+	}
+	if rec.count() == 0 {
+		t.Error("env b actuator must be applied once the reload commits")
+	}
+}
+
+func TestReload_ExcludesStopUntilTheNewStoreIsActive(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	if err := ms.Start("a", "ns", "w", "u", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	base := fb.factory()
+	building, release := make(chan struct{}), make(chan struct{})
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		close(building)
+		<-release
+		return base(ctx, c, ns)
+	}
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), build)
+		reloaded <- err
+	}()
+	<-building
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- ms.Stop("a", "ns", "w") }()
+	select {
+	case <-stopped:
+		t.Fatal("Stop ran while the reload was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range ms.WorkloadsByNamespace("a", "ns") {
+		if w.Replicas != 0 {
+			t.Errorf("%s/%s replicas = %d, want the Stop to survive the reload", w.Namespace, w.Name, w.Replicas)
+		}
+	}
+}
+
+func TestReload_ExcludesReconcileUntilTheNewStoreIsActive(t *testing.T) {
+	t.Parallel()
+
+	ms, fb, _ := newReloadFixture(t, map[string][][2]string{"a": {{"ns", "w"}}}, "a")
+	oldStore, _ := ms.storeFor("a")
+	base := fb.factory()
+	building, release := make(chan struct{}), make(chan struct{})
+	build := func(ctx context.Context, c config.Cluster, ns string) (*ClusterStore, error) {
+		close(building)
+		<-release
+		return base(ctx, c, ns)
+	}
+	changed := testCluster("a")
+	changed.Provider.EKS = &config.ProviderEKS{Region: "us-east-1"}
+
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := ms.Reload(context.Background(), newFakeRegistry(t, changed), build)
+		reloaded <- err
+	}()
+	<-building
+
+	reconciled := make(chan error, 2)
+	go func() { reconciled <- ms.Reconcile(context.Background(), "a") }()
+	go func() { reconciled <- ms.ReconcileAll(context.Background()) }()
+	select {
+	case <-reconciled:
+		t.Fatal("Reconcile ran while the reload was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reloaded; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-reconciled; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cur, _ := ms.storeFor("a"); cur == oldStore {
+		t.Error("the reload must have replaced the store")
 	}
 }

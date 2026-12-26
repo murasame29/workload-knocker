@@ -61,5 +61,9 @@ api:
 
 nightlyStop:
   enabled: true
+  # Secret key with the nightly job's own token (differs from api-token).
+  tokenSecret:
+    name: workload-knocker-nightly-stop
+    key: nightly-stop-token
   schedule: "0 22 * * *"
   timeZone: Asia/Tokyo

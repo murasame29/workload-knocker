@@ -32,6 +32,8 @@ const (
 	retention = 24 * time.Hour
 	// callTimeout bounds one load or save of the reservations of an env.
 	callTimeout = 10 * time.Second
+	// maxExecutionLease caps how long an Executing claim holds before the next Tick releases it.
+	maxExecutionLease = 5 * time.Minute
 )
 
 // Store is the part of the workload store the service needs.
@@ -66,6 +68,8 @@ type Settings struct {
 	Warmup time.Duration
 	// Grace is how long after the start time a reservation still runs (controller was down).
 	Grace time.Duration
+	// TickInterval is the period of Tick; a released claim may be noticed that much after its lease ends.
+	TickInterval time.Duration
 	// Reminder is how long before the start the reminder is posted; 0 disables it.
 	Reminder time.Duration
 	// Run are the run duration limits applied to the requested duration.
@@ -160,9 +164,14 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Reservation, e
 		return Reservation{}, fmt.Errorf("cluster env %q: %w", req.Env, ErrNotFound)
 	}
 	known := s.workloads(req.Env, req.Namespace)
+	// Execution runs later without the user's groups, so a reservation needs a rule that holds without them.
+	stored := CreatorOf(req.Subject).Subject()
 	for _, name := range names {
 		if !s.authz.Allowed(req.Subject, req.Env, req.Namespace, name, authz.ActionStart) {
 			return Reservation{}, fmt.Errorf("%s: %w to start it", name, ErrForbidden)
+		}
+		if !s.authz.Allowed(stored, req.Env, req.Namespace, name, authz.ActionStart) {
+			return Reservation{}, fmt.Errorf("%s: %w: reservations cannot rely on a role or user group; allow the user directly", name, ErrForbidden)
 		}
 		w, ok := known[name]
 		if !ok {
@@ -211,6 +220,15 @@ func (s *Service) List(ctx context.Context, env string) ([]Reservation, error) {
 	}
 	slices.SortFunc(list, func(a, b Reservation) int { return a.At.Compare(b.At) })
 	return list, nil
+}
+
+// ListFor is List limited to the reservations sub created or may cancel.
+func (s *Service) ListFor(ctx context.Context, sub authz.Subject, env string) ([]Reservation, error) {
+	list, err := s.List(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list, func(r Reservation) bool { return !s.mayCancel(sub, env, r) }), nil
 }
 
 // Visible returns the pending reservations of env that sub created or may cancel.
@@ -274,9 +292,18 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 		}
 		var runs []Reservation
 		var notes []string
+		lease := s.executionLease()
 		err := s.update(ctx, c.Env, func(list []Reservation) ([]Reservation, error) {
 			kept := list[:0]
 			for _, r := range list {
+				released := false
+				if r.State == Executing && now.Sub(r.ExecutingAt) > lease {
+					r.State, r.ExecutingAt, released = Pending, time.Time{}, true
+				}
+				if r.State == Executing {
+					kept = append(kept, r)
+					continue
+				}
 				if r.State != Pending {
 					if now.Sub(r.DoneAt) < retention {
 						kept = append(kept, r)
@@ -290,13 +317,14 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 						r.Reminded = true
 						notes = append(notes, reminderText(c.Env, r, start, s.settings.location(c.Env)))
 					}
-				case now.Sub(start) > s.settings.Grace:
+				case now.Sub(start) > s.settings.Grace+graceExtension(released, lease+s.settings.TickInterval):
 					r.State, r.DoneAt = Missed, now.UTC()
 					r.Note = fmt.Sprintf("not started: the controller was unavailable until %s", now.UTC().Format(time.RFC3339))
 					notes = append(notes, missedText(c.Env, r, s.settings.location(c.Env)))
 					s.count(c.Env, "missed")
 				default:
-					// Stays Pending until executed; see markDone.
+					// Claimed before any effect so a concurrent Cancel can no longer succeed; see markDone.
+					r.State, r.ExecutingAt = Executing, now.UTC()
 					runs = append(runs, r)
 				}
 				kept = append(kept, r)
@@ -318,14 +346,30 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 	}
 }
 
+// executionLease is the claim duration; it never exceeds Grace so a retry stays inside the grace window.
+func (s *Service) executionLease() time.Duration {
+	if g := s.settings.Grace; g > 0 && g < maxExecutionLease {
+		return g
+	}
+	return maxExecutionLease
+}
+
+// graceExtension lets a claim released after a restart run once more: it was claimed within Grace,
+// and its release is noticed up to one lease plus one tick later.
+func graceExtension(released bool, lease time.Duration) time.Duration {
+	if released {
+		return lease
+	}
+	return 0
+}
+
 // markDone records the outcome of an executed reservation. It runs after the starts, so a
-// controller that dies in between leaves the reservation Pending and the next one runs it again
-// within the grace period; starting an already started workload changes nothing.
+// controller that dies in between leaves the reservation Executing until the lease ends, then the
+// next Tick runs it again within the grace period; starting an already started workload changes nothing.
 func (s *Service) markDone(ctx context.Context, env, id string, state State, note string, now time.Time) {
 	err := s.update(ctx, env, func(list []Reservation) ([]Reservation, error) {
 		for i := range list {
-			// A cancel that raced with the execution keeps its state.
-			if list[i].ID == id && list[i].State == Pending {
+			if list[i].ID == id && list[i].State == Executing {
 				list[i].State, list[i].DoneAt, list[i].Note = state, now.UTC(), note
 			}
 		}

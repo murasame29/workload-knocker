@@ -137,12 +137,22 @@ func TestDiscover_WorkloadIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("metadata overrides namespace and workload", func(t *testing.T) {
+	t.Run("metadata naming another namespace or workload is skipped", func(t *testing.T) {
 		t.Parallel()
 		md := map[string]string{"scalerAddress": testAddress, "cluster": "stg", "namespace": "other", "workload": "api"}
 		kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
 		got, err := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, NewHub(), nil).Discover(context.Background())
-		if err != nil || len(got) != 1 || got[0].Namespace != "other" || got[0].Name != "api" {
+		if err != nil || len(got) != 0 {
+			t.Fatalf("Discover = %+v, %v, want none", got, err)
+		}
+	})
+
+	t.Run("metadata equal to the own target is accepted", func(t *testing.T) {
+		t.Parallel()
+		md := map[string]string{"scalerAddress": testAddress, "cluster": "stg", "namespace": "ns", "workload": "app"}
+		kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
+		got, err := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, NewHub(), nil).Discover(context.Background())
+		if err != nil || len(got) != 1 || got[0].Namespace != "ns" || got[0].Name != "app" {
 			t.Fatalf("Discover = %+v, %v", got, err)
 		}
 	})
@@ -169,5 +179,30 @@ func TestReplicas_UnknownWithoutReader(t *testing.T) {
 	be := New(testCluster, nil, nil, NewHub(), nil)
 	if _, err := be.Replicas(context.Background(), actuator.Workload{}); !errors.Is(err, actuator.ErrReplicasUnknown) {
 		t.Errorf("Replicas error = %v, want ErrReplicasUnknown", err)
+	}
+}
+
+func TestDiscover_DoesNotTouchTheHubUntilCommit(t *testing.T) {
+	t.Parallel()
+
+	md := map[string]string{"scalerAddress": testAddress, "cluster": "stg"}
+	kk := kedafake.NewSimpleClientset(scaledObject("so", "ns", "app", pushTrigger(md)))
+	hub := NewHub()
+	be := New(testCluster, k8s.NewKEDAScaledObjectLister(kk), nil, hub, nil)
+	if _, err := be.Discover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hub.mu.Lock()
+	before := len(hub.clusters["stg"].aliases)
+	hub.mu.Unlock()
+	if before != 0 {
+		t.Fatalf("Discover published %d aliases before Commit", before)
+	}
+	be.Commit()
+	hub.mu.Lock()
+	after := len(hub.clusters["stg"].aliases)
+	hub.mu.Unlock()
+	if after != 1 {
+		t.Errorf("aliases after Commit = %d, want 1", after)
 	}
 }

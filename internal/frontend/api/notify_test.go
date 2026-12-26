@@ -72,10 +72,10 @@ rules:
 		n := &notifyRecorder{enabled: true}
 		res := model.StopAllResult{PerCluster: map[string]model.ClusterStopResult{"stg": {Stopped: 1}}}
 		h := New(&auditStore{stopAllRes: res}, &fakeMetrics{}, apiPolicy(t, stopA), WithNotifier(n))
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/stop-all", nil)
 		if tc.header != "" {
-			req.Header.Set(SourceHeader, tc.header)
+			h = NewNightly(&auditStore{stopAllRes: res}, &fakeMetrics{}, apiPolicy(t, stopA), WithNotifier(n)).StopAllHandler
 		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/stop-all", nil)
 		h.ServeHTTP(httptest.NewRecorder(), req)
 
 		if len(n.stopped) != 1 {

@@ -392,6 +392,7 @@ func (s *Service) Apply(req ApplyRequest) ApplyResult {
 	if req.RequestID == "" {
 		req.RequestID = audit.NewRequestID()
 	}
+	req.ToStart, req.ToStop = dedupe(req.ToStart), dedupe(req.ToStop)
 
 	for _, name := range req.ToStart {
 		if name == "" {
@@ -435,6 +436,19 @@ func (s *Service) Apply(req ApplyRequest) ApplyResult {
 
 	s.notifyApplied(req, res)
 	return res
+}
+
+// dedupe drops repeated names, keeping the first occurrence.
+func dedupe(names []string) []string {
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if _, dup := seen[n]; !dup {
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Extender handles the Extend button of stop reminders.

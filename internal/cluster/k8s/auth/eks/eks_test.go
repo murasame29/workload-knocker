@@ -222,3 +222,19 @@ func TestTokenRoundTripper_RecordsErrorOnFailure(t *testing.T) {
 type errStub string
 
 func (e errStub) Error() string { return string(e) }
+
+func TestDescribeKey_ChangesWithTheBackend(t *testing.T) {
+	t.Parallel()
+
+	base := config.Cluster{Env: "stg", Name: "a", Provider: config.ClusterProvider{EKS: &config.ProviderEKS{Region: "ap-northeast-1"}}}
+	other := []config.Cluster{
+		{Env: "stg", Name: "b", Provider: base.Provider},
+		{Env: "stg", Name: "a", Provider: config.ClusterProvider{EKS: &config.ProviderEKS{Region: "us-east-1"}}},
+		{Env: "stg", Name: "a", Provider: config.ClusterProvider{EKS: &config.ProviderEKS{Region: "ap-northeast-1", AssumeRoleArn: "arn:aws:iam::1:role/x"}}},
+	}
+	for _, c := range other {
+		if describeKey(c) == describeKey(base) {
+			t.Errorf("describeKey(%+v) equals the base key", c)
+		}
+	}
+}

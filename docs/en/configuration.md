@@ -175,8 +175,8 @@ Events are debounced for 500 ms. `workload_knocker_config_reload_total{target,re
 - An invalid change (parse or validation error, deleted file) is rejected: the previous config stays active, an
   error is logged and `result="error"` is incremented.
 - Registry: clusters can be added, removed or changed. New or changed clusters are built and bootstrapped
-  (30 s timeout each) before the swap. If a changed cluster cannot be bootstrapped its old connection is kept
-  and a warning is logged. An added cluster that fails to bootstrap is kept with `cluster_reachable=0`, like at
+  (30 s timeout each) before the swap. If a changed cluster cannot be bootstrapped the whole reload is aborted
+  and an error is logged; the previous registry and connections stay active and the reload is retried on the next change. An added cluster that fails to bootstrap is kept with `cluster_reachable=0`, like at
   startup. Removed clusters disappear from slash command resolution and their `workload_knocker_activation`
   and `workload_knocker_cluster_reachable` series are deleted. Slash commands are resolved against the live registry.
   A `notifyChannel` change applies to the next message without a restart.
@@ -475,6 +475,8 @@ is `workload.extend`; an expiry is `workload.auto_stop` with source `scheduler`.
 A one-off reservation makes workloads **Ready at a requested time**. Create one with `/<command> schedule` in
 Discord or Slack, or [`POST /api/v1/reservations`](#apiv1reservations).
 
+- **Authorization**: only the creator's platform and user ID are stored, never roles or user groups. The policy is checked again when the reservation runs, so a rule that depends on a group or role is refused at creation: allow the user directly in the policy. A running reservation cannot be cancelled.
+
 - **Slack form**: **Schedule** in the menu (or `/<slashCommand> schedule`) asks for a namespace, then lists its
   workloads as unchecked checkboxes with **Start in (hours)** (how long from now until the reserved time; starting begins a few minutes earlier,
   at least `0.25`) and **Run duration (hours)** (how long they run once Ready; empty uses the workload default).
@@ -514,8 +516,9 @@ The Helm chart sets the controller's `OPERATION_MODE` and `API_TOKEN` environmen
 | `scheduled-stop` | yes | no (`403`; the nightly CronJob stops workloads) | required (`enabled: true`) |
 | `off` | yes | no | must not be enabled |
 
-`api.tokenSecret.name` is required when `nightlyStop.enabled` is true, because the CronJob calls
-`/api/v1/stop-all`. Otherwise it is optional: leave it empty when you do not use the REST API, and
+`nightlyStop.tokenSecret.name` is required when `nightlyStop.enabled` is true: the CronJob calls
+`/api/v1/nightly-stop` with its own token (`NIGHTLY_STOP_TOKEN`), which must differ from the API token, so
+`scheduled-stop` works while the API token cannot stop. `api.tokenSecret.name` is optional: leave it empty when you do not use the REST API, and
 `API_TOKEN` is not rendered, so `/api/v1/*` answers `503` (fail closed) while chat keeps working.
 To use the API, create the Secret before installing:
 
@@ -525,10 +528,11 @@ kubectl create secret generic workload-knocker-api \
   --from-literal=api-token='<random-token>'
 ```
 
-`nightlyStop` renders a CronJob that sends `POST /api/v1/stop-all` to the in-cluster Service with
-`Authorization: Bearer <token>` and `X-Workload-Knocker-Source: nightly-stop` (the audit log source), and fails on any non-2xx response.
+`nightlyStop` renders a CronJob that sends `POST /api/v1/nightly-stop` to the in-cluster Service with
+`Authorization: Bearer <nightly token>` (the audit log source is `nightly-stop`), and fails on any non-2xx response.
+`/api/v1/nightly-stop` behaves like `stop-all` and is unavailable in mode `off`.
 
-By default it stops every running workload. `nightlyStop.skipReserved: true` calls `/api/v1/stop-all?skip=reserved`
+By default it stops every running workload. `nightlyStop.skipReserved: true` calls `/api/v1/nightly-stop?skip=reserved`
 instead, which leaves the runs a [reservation](#reservations) started running; they stop at the end of their run
 duration, or keep running when the workload has no default duration. A reservation run becomes an ordinary run once it
 is stopped, or started again from chat or the API.
@@ -547,7 +551,7 @@ is stopped, or started again from chat or the API.
 | `nightlyStop.image` | `curlimages/curl`, pinned by digest |
 
 Invalid combinations (unknown `mode`, `scheduled-stop` without the CronJob, `off` with the
-CronJob, the CronJob without `api.tokenSecret.name`) fail at `helm template`/`helm install`.
+CronJob, the CronJob without `nightlyStop.tokenSecret.name`, or one that reuses the API token key) fail at `helm template`/`helm install`.
 
 ## HTTP API
 
@@ -660,8 +664,8 @@ triggers:
     metadata:
       scalerAddress: workload-knocker.workload-control.svc:9090
       cluster: stg            # clusters[].env (required)
-      namespace: my-ns        # optional, defaults to the ScaledObject namespace
-      workload: my-app        # optional, defaults to the scale target name
+      namespace: my-ns        # optional, must equal the ScaledObject namespace
+      workload: my-app        # optional, must equal the scale target name
 ```
 
 - A `ScaledObject` is managed when it has an `external-push` (or `external`) trigger whose `scalerAddress`
@@ -669,7 +673,10 @@ triggers:
 - The workload is active while it is desired running: `IsActive` and the stream report that state, and the
   metric `workload_knocker_running` is `1` while running and `0` while stopped (target `1`).
 - `StreamIsActive` pushes on stream start, on every start or stop, and every 30 seconds as a keepalive.
-- The port has no authentication. Keep it cluster-internal (a ClusterIP Service). For TLS set
+- A `namespace` or `workload` that differs from the ScaledObject's own is skipped with a warning; a request never selects another workload.
+- At most 256 streams are open at once, and a stream for a ScaledObject the controller has not discovered is refused with `NotFound`.
+- The chart's `networkPolicy` (default on) admits the HTTP and scaler ports only from the release namespace and `networkPolicy.allowedNamespaces` (default `keda`, `monitoring`).
+- Set `externalScaler.tls.requireClientCert: true` to require client certificates signed by `ca.crt` of the TLS Secret (mTLS; `EXTERNAL_SCALER_TLS_CLIENT_CA`). Without it the port has no authentication. Keep it cluster-internal (a ClusterIP Service). For TLS set
   `externalScaler.tls.secretName` to a `kubernetes.io/tls` Secret (cert-manager works) and give KEDA the CA
   with `caCert` (and `tlsClientCert` / `tlsClientKey` if you need them) in a `TriggerAuthentication`.
 - When the controller restarts, KEDA keeps the last state until the stream reconnects. A call for a workload

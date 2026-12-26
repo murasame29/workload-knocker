@@ -15,40 +15,22 @@ const metricName = "workload_knocker_running"
 
 var _ pb.ExternalScalerServer = (*Hub)(nil)
 
-// target is the workload a trigger asks about, parsed from the scaler metadata.
+// target is the ScaledObject a trigger asks about, parsed from the scaler metadata.
 type target struct {
 	env string
-	// so is the ScaledObject; ns and workload are the optional metadata overrides.
-	so       key
-	ns       string
-	workload string
+	so  key
 }
 
 func parseRef(ref *pb.ScaledObjectRef) (target, error) {
-	md := ref.GetScalerMetadata()
-	env := md["cluster"]
+	env := ref.GetScalerMetadata()["cluster"]
 	if env == "" {
 		return target{}, status.Error(codes.InvalidArgument, "scaler metadata \"cluster\" is required")
 	}
-	return target{
-		env:      env,
-		so:       key{namespace: ref.GetNamespace(), name: ref.GetName()},
-		ns:       md["namespace"],
-		workload: md["workload"],
-	}, nil
+	return target{env: env, so: key{namespace: ref.GetNamespace(), name: ref.GetName()}}, nil
 }
 
-// resolve returns the workload key of t: the explicit metadata first, else the discovered ScaledObject.
-func (t target) resolve(cs *clusterState) key {
-	if t.workload != "" {
-		ns := t.ns
-		if ns == "" {
-			ns = t.so.namespace
-		}
-		return key{namespace: ns, name: t.workload}
-	}
-	return cs.aliases[t.so]
-}
+// resolve returns the workload of the discovered ScaledObject; request metadata never selects another workload.
+func (t target) resolve(cs *clusterState) key { return cs.aliases[t.so] }
 
 func (h *Hub) state(t target) (bool, error) {
 	running, found, _ := h.lookup(t)
@@ -77,10 +59,9 @@ func (h *Hub) StreamIsActive(ref *pb.ScaledObjectRef, stream grpc.ServerStreamin
 	if err != nil {
 		return err
 	}
-	if !h.knownCluster(t.env) {
-		return status.Errorf(codes.NotFound, "cluster %q is not served by this actuator", t.env)
+	if err := h.admitStream(t); err != nil {
+		return err
 	}
-	h.streamOpened(t.env)
 	defer h.streamClosed(t.env)
 
 	keepalive := time.NewTicker(h.keepalive)

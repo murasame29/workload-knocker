@@ -104,7 +104,7 @@ func TestLoop_TickReconcilesEveryClusterAndCountsResults(t *testing.T) {
 	}
 }
 
-func TestLoop_SkipsTickWhileRunning(t *testing.T) {
+func TestLoop_CoalescesTicksArrivingWhileRunning(t *testing.T) {
 	t.Parallel()
 
 	src := &fakeSource{
@@ -113,21 +113,66 @@ func TestLoop_SkipsTickWhileRunning(t *testing.T) {
 		calls:    make(chan string, 10),
 	}
 	m := &recMetrics{counts: map[string]int{}}
-	l, ticks := newTestLoop(src, m)
+	hooked := make(chan time.Time, 10)
+	l, ticks := newTestLoop(src, m, hookFunc(func(_ context.Context, now time.Time) { hooked <- now }))
 	cancel := start(t, l)
+	defer cancel()
 
 	ticks <- time.Now()
 	<-src.calls // first run is in flight
 	ticks <- time.Now()
-	ticks <- time.Now() // accepted only after the previous tick was handled
+	ticks <- time.Now() // accepted only after the previous tick was handled; both coalesce
 	close(src.block)
-	cancel()
 
-	if n := len(src.calls); n != 0 {
-		t.Errorf("extra reconcile calls = %d, want 0 (second tick skipped)", n)
+	<-hooked
+	<-hooked // the coalesced tick runs right after the first, not at the next interval
+	select {
+	case <-hooked:
+		t.Error("coalesced ticks must produce exactly one extra tick")
+	case <-time.After(100 * time.Millisecond):
 	}
-	if m.get("stg-c/success") != 1 {
-		t.Errorf("counts = %v, want one success", m.counts)
+	if got := m.get("stg-c/success"); got != 2 {
+		t.Errorf("success = %d, want 2 (first tick + one coalesced tick)", got)
+	}
+}
+
+func TestLoop_ReservationHookRunsAfterLongTick(t *testing.T) {
+	t.Parallel()
+
+	src := &fakeSource{
+		clusters: []model.ClusterRef{{Env: "stg", Name: "stg-c"}},
+		block:    make(chan struct{}),
+		calls:    make(chan string, 10),
+	}
+	m := &recMetrics{counts: map[string]int{}}
+	var mu sync.Mutex
+	var hookTimes []time.Time
+	hooked := make(chan struct{}, 10)
+	l, ticks := newTestLoop(src, m, hookFunc(func(_ context.Context, now time.Time) {
+		mu.Lock()
+		hookTimes = append(hookTimes, now)
+		mu.Unlock()
+		hooked <- struct{}{}
+	}))
+	clock := time.Unix(1000, 0)
+	l.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	cancel := start(t, l)
+	defer cancel()
+
+	ticks <- time.Now()
+	<-src.calls
+	ticks <- time.Now() // arrives during the long tick
+	mu.Lock()
+	clock = clock.Add(5 * time.Minute) // the long tick ends well past the reservation time
+	mu.Unlock()
+	close(src.block)
+
+	<-hooked
+	<-hooked
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hookTimes) != 2 || !hookTimes[1].Equal(clock) {
+		t.Errorf("hook times = %v, want a second tick right after the long one at %v", hookTimes, clock)
 	}
 }
 

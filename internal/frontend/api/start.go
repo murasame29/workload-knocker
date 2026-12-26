@@ -87,10 +87,15 @@ func (h *StartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req startRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("invalid request body: %v", err), http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
+	names, ok := normalizeNames(req.Workloads)
+	if !ok {
+		http.Error(w, "too many workloads", http.StatusBadRequest)
+		return
+	}
+	req.Workloads = names
 
 	if req.Env == "" {
 		http.Error(w, "env is required", http.StatusBadRequest)
@@ -105,36 +110,36 @@ func (h *StartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check that env is registered in the Cluster Registry.
-	// store.Start returns false for an unknown env, so reject it with 404 first to tell it from not_found.
-	if !h.clusterExists(req.Env) {
-		http.Error(w, fmt.Sprintf("cluster env %q not found in registry", req.Env), http.StatusNotFound)
-		return
-	}
-
 	user := req.User
 	if user == "" {
 		user = defaultStartUser
 	}
-
-	// Refresh the latest ScaledObject state on demand (same as on a Slack command).
-	// On failure, continue with the cached state.
-	if err := h.store.Reconcile(r.Context(), req.Env); err != nil {
-		slog.WarnContext(r.Context(), "ScaledObject reconcile failed, continuing with cache",
-			slog.String("cluster.env", req.Env), slog.String("error.message", err.Error()))
-	}
-
 	requested, err := runlimit.ParseGo(req.Duration)
 	if err != nil {
 		http.Error(w, "invalid duration: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	// Validate every existing workload first so a bad duration starts nothing.
-	for _, name := range req.Workloads {
-		if wl := h.workload(req.Env, req.Namespace, name); wl != nil {
-			if _, err := h.defs.For(wl).Resolve(requested); err != nil {
-				http.Error(w, fmt.Sprintf("invalid duration for %s: %v", name, err), http.StatusBadRequest)
-				return
+
+	// Authorize before any lookup so a denied caller cannot probe envs, workloads or limits.
+	permitted := h.permitted(req.Env, req.Namespace, req.Workloads)
+	if len(permitted) > 0 {
+		// store.Start returns false for an unknown env, so reject it with 404 first to tell it from not_found.
+		if !h.clusterExists(req.Env) {
+			http.Error(w, fmt.Sprintf("cluster env %q not found in registry", req.Env), http.StatusNotFound)
+			return
+		}
+		// Refresh the latest ScaledObject state on demand; on failure continue with the cache.
+		if err := h.store.Reconcile(r.Context(), req.Env); err != nil {
+			slog.WarnContext(r.Context(), "ScaledObject reconcile failed, continuing with cache",
+				slog.String("cluster.env", req.Env), slog.String("error.message", err.Error()))
+		}
+		// Validate every permitted workload first so a bad duration starts nothing.
+		for _, name := range permitted {
+			if wl := h.workload(req.Env, req.Namespace, name); wl != nil {
+				if _, err := h.defs.For(wl).Resolve(requested); err != nil {
+					http.Error(w, fmt.Sprintf("invalid duration for %s: %v", name, err), http.StatusBadRequest)
+					return
+				}
 			}
 		}
 	}
@@ -208,6 +213,17 @@ func (h *StartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(r.Context(), "failed to encode response",
 			slog.String("error.type", fmt.Sprintf("%T", err)), slog.String("error.message", err.Error()))
 	}
+}
+
+// permitted returns the names the api subject may start; a nil authorizer permits none.
+func (h *StartHandler) permitted(env, ns string, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if h.authz != nil && h.authz.Allowed(authz.APISubject, env, ns, n, authz.ActionStart) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // errWorkloadNotFound is the audited error of an unknown workload.

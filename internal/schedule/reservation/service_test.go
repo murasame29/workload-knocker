@@ -24,6 +24,9 @@ type memKeyStore struct {
 	mu   sync.Mutex
 	data string
 	fail error
+	// okSaves, when limited, is how many more saves succeed before they fail.
+	limited bool
+	okSaves int
 }
 
 func (m *memKeyStore) Load(context.Context) (string, error) {
@@ -38,6 +41,12 @@ func (m *memKeyStore) Save(_ context.Context, v string) error {
 	if m.fail != nil {
 		return m.fail
 	}
+	if m.limited {
+		if m.okSaves == 0 {
+			return errors.New("controller gone")
+		}
+		m.okSaves--
+	}
 	m.data = v
 	return nil
 }
@@ -49,6 +58,7 @@ type fakeStore struct {
 	starts    []string
 	stopAts   map[string]time.Time
 	refuse    map[string]bool
+	onStart   func()
 }
 
 func (f *fakeStore) Clusters() []model.ClusterRef {
@@ -75,6 +85,9 @@ func (f *fakeStore) StartReserved(_, _, name, user string, stopAt time.Time, id 
 	}
 	if id == "" {
 		return errors.New("reservation id missing")
+	}
+	if f.onStart != nil {
+		f.onStart()
 	}
 	f.starts = append(f.starts, name+":"+user)
 	if f.stopAts == nil {
@@ -321,49 +334,65 @@ func TestTick_SurvivesRestartAndMissesAfterGrace(t *testing.T) {
 	}
 }
 
-func TestTick_CrashBeforeTheResultIsSavedRunsAgainAfterRestart(t *testing.T) {
+func TestTick_CrashBeforeTheResultIsSavedRunsAgainAfterLease(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, allowAll, wl("terraria"))
 	at := t0.Add(time.Hour)
 	r := e.create(t, at, 0, "terraria")
 
-	// The workload starts, then saving the result fails (the controller dies at that point).
-	e.store.keys.fail = errors.New("controller gone")
+	// The claim is saved and the workload starts, then saving the result fails (the controller dies).
+	e.store.keys.limited, e.store.keys.okSaves = true, 1
 	e.tick(at.Add(-5 * time.Minute))
 	if len(e.store.starts) != 1 {
 		t.Fatalf("starts = %v, want one", e.store.starts)
 	}
-	e.store.keys.fail = nil
+	e.store.keys.limited = false
 
 	e.restart(allowAll)
-	if got := e.state(t, r.ID).State; got != Pending {
-		t.Fatalf("persisted state = %s, want pending (the result was never saved)", got)
+	if got := e.state(t, r.ID).State; got != Executing {
+		t.Fatalf("persisted state = %s, want executing (the result was never saved)", got)
 	}
 	e.tick(at.Add(-4 * time.Minute))
-	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
-		t.Errorf("after restart: state %s, starts %v, want started again", got, e.store.starts)
+	if len(e.store.starts) != 1 {
+		t.Fatalf("started again inside the lease: %v", e.store.starts)
 	}
-	e.tick(at)
+	e.tick(at.Add(2 * time.Minute))
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
+		t.Errorf("after the lease: state %s, starts %v, want started again", got, e.store.starts)
+	}
+	e.tick(at.Add(3 * time.Minute))
 	if len(e.store.starts) != 2 {
 		t.Errorf("started a third time: %v", e.store.starts)
 	}
 }
 
-func TestTick_CancelDuringExecutionKeepsCancelled(t *testing.T) {
+func TestTick_CancelDuringExecutionIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, allowAll, wl("terraria"))
-	r := e.create(t, t0.Add(time.Hour), 0, "terraria")
-	e.svc.markDone(context.Background(), "stg", r.ID, Started, "", t0)
-	if got := e.state(t, r.ID).State; got != Started {
-		t.Fatalf("state = %s", got)
+	at := t0.Add(time.Hour)
+	r := e.create(t, at, 0, "terraria")
+
+	var cancelErr error
+	e.store.onStart = func() {
+		_, cancelErr = e.svc.Cancel(context.Background(), "stg", r.ID, alice, audit.SourceDiscord)
 	}
-	r2 := e.create(t, t0.Add(2*time.Hour), 0, "terraria")
-	if _, err := e.svc.Cancel(context.Background(), "stg", r2.ID, alice, audit.SourceDiscord); err != nil {
-		t.Fatal(err)
+	e.tick(at.Add(-5 * time.Minute))
+	if !errors.Is(cancelErr, ErrNotFound) {
+		t.Errorf("cancel during execution = %v, want not found", cancelErr)
 	}
-	e.svc.markDone(context.Background(), "stg", r2.ID, Started, "", t0)
-	if got := e.state(t, r2.ID).State; got != Cancelled {
-		t.Errorf("state = %s, want cancelled", got)
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 1 {
+		t.Errorf("state %s, starts %v, want started once", got, e.store.starts)
+	}
+}
+
+func TestCreate_RejectsRuleThatNeedsGroups(t *testing.T) {
+	t.Parallel()
+	az := authzFunc(func(s authz.Subject, _, _, _ string, _ authz.Action) bool { return len(s.Groups) > 0 })
+	e := newEnv(t, az, wl("terraria"))
+	sub := authz.Subject{Platform: authz.PlatformSlack, User: "U1", Groups: []string{"S1"}}
+	_, err := e.svc.Create(context.Background(), CreateRequest{Env: "stg", Namespace: "games", Workloads: []string{"terraria"}, At: t0.Add(time.Hour), Subject: sub, Source: audit.SourceSlack})
+	if !errors.Is(err, ErrForbidden) {
+		t.Errorf("Create = %v, want forbidden", err)
 	}
 }
 
@@ -429,6 +458,12 @@ func TestCancel_CreatorOrStopPermission(t *testing.T) {
 	}
 	if got := e.svc.Visible(context.Background(), bob, "stg"); len(got) != 0 {
 		t.Errorf("bob sees %v", got)
+	}
+	if got, err := e.svc.ListFor(context.Background(), bob, "stg"); err != nil || len(got) != 0 {
+		t.Errorf("bob ListFor = %v, %v; want none", got, err)
+	}
+	if got, err := e.svc.ListFor(context.Background(), alice, "stg"); err != nil || len(got) != 2 {
+		t.Errorf("alice ListFor = %v, %v; want 2", got, err)
 	}
 	if _, err := e.svc.Cancel(context.Background(), "stg", r1.ID, alice, audit.SourceDiscord); err != nil {
 		t.Errorf("creator cancel: %v", err)
@@ -507,5 +542,46 @@ func TestPersistence_FailedSaveKeepsMemoryAndPrunesAfterRetention(t *testing.T) 
 	e.tick(t0.Add(55*time.Minute + retention + time.Minute))
 	if list, _ := e.svc.List(context.Background(), "stg"); len(list) != 0 {
 		t.Errorf("finished reservation kept past retention: %+v", list)
+	}
+}
+
+func TestTick_LeaseFollowsAShortGrace(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, allowAll, wl("terraria"))
+	at := t0.Add(time.Hour)
+	r := e.create(t, at, 0, "terraria")
+	s := settings()
+	s.Grace = 2 * time.Minute
+	e.svc = New(e.store, allowAll, s, WithNotifier(e.note), WithClock(e.clk.Now), WithRecorder(e.rec))
+	if got := e.svc.executionLease(); got != 2*time.Minute {
+		t.Fatalf("lease = %v, want it capped at grace", got)
+	}
+
+	e.store.keys.limited, e.store.keys.okSaves = true, 1
+	e.tick(at.Add(-4 * time.Minute))
+	e.store.keys.limited = false
+	e.tick(at.Add(-1*time.Minute - 30*time.Second))
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
+		t.Errorf("state %s, starts %v, want the claim retried within the grace window", got, e.store.starts)
+	}
+}
+
+func TestTick_ReleasedClaimRunsDespiteTickJitter(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, allowAll, wl("terraria"))
+	at := t0.Add(time.Hour)
+	r := e.create(t, at, 0, "terraria")
+	s := settings()
+	s.Grace, s.TickInterval = 90*time.Second, time.Minute
+	e.svc = New(e.store, allowAll, s, WithNotifier(e.note), WithClock(e.clk.Now), WithRecorder(e.rec))
+
+	start := at.Add(-s.Warmup)
+	e.store.keys.limited, e.store.keys.okSaves = true, 1
+	e.tick(start.Add(80 * time.Second))
+	e.store.keys.limited = false
+	e.tick(start.Add(140 * time.Second))
+	e.tick(start.Add(200 * time.Second))
+	if got := e.state(t, r.ID).State; got != Started || len(e.store.starts) != 2 {
+		t.Errorf("state %s, starts %v, want the released claim retried after the grace window", got, e.store.starts)
 	}
 }

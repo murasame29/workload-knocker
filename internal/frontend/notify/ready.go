@@ -53,6 +53,12 @@ func ValidateReady(tmpl string) error {
 	return nil
 }
 
+// neutralizer turns annotation-derived text into plain text: Slack and Discord markup delimiters
+// become look-alike characters and @everyone / @here get a zero-width space, so no mention or link fires.
+var neutralizer = strings.NewReplacer("<", "‹", ">", "›", "@", "@\u200b")
+
+func neutralize(s string) string { return neutralizer.Replace(s) }
+
 // RenderReady renders tmpl for d. An empty template renders "" without error.
 func RenderReady(tmpl string, d ReadyData) (string, error) {
 	if tmpl == "" {
@@ -66,7 +72,7 @@ func RenderReady(tmpl string, d ReadyData) (string, error) {
 	if err := t.Execute(&buf, d); err != nil {
 		return "", err
 	}
-	out := strings.TrimSpace(buf.String())
+	out := neutralize(strings.TrimSpace(buf.String()))
 	if r := []rune(out); len(r) > maxReadyRunes {
 		out = string(r[:maxReadyRunes-1]) + "…"
 	}

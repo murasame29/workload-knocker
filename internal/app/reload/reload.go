@@ -81,7 +81,7 @@ func (r *Registry) apply(ctx context.Context, data []byte) (applied, retry bool,
 	r.Config.Store(next)
 	slog.Info("cluster registry reloaded",
 		slog.Any("clusters.added", res.Added), slog.Any("clusters.removed", res.Removed),
-		slog.Any("clusters.changed", res.Changed), slog.Any("clusters.kept_previous", res.Kept),
+		slog.Any("clusters.changed", res.Changed),
 		slog.Int("cluster.count", len(next.Clusters)))
 	return true, false, nil
 }

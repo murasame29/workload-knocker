@@ -48,6 +48,18 @@ func RequireStop(m mode.Mode, rec audit.Recorder, next http.Handler) http.Handle
 	})
 }
 
+// RequireNightlyStop rejects the request with 403 when the mode has no nightly stop (off).
+func RequireNightlyStop(m mode.Mode, rec audit.Recorder, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !m.AllowNightlyStop() {
+			writeJSONError(w, http.StatusForbidden, "nightly stop is not allowed in OPERATION_MODE="+string(m))
+			recordDenied(rec, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
 	writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
@@ -60,16 +72,8 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_, _ = w.Write(append(b, '\n'))
 }
 
-// SourceHeader lets the nightly CronJob identify itself; any other value is recorded as "api".
-const SourceHeader = "X-Workload-Knocker-Source"
-
-// sourceOf returns the audit source of a stop-all request.
-func sourceOf(r *http.Request) audit.Source {
-	if r.Header.Get(SourceHeader) == string(audit.SourceNightlyStop) {
-		return audit.SourceNightlyStop
-	}
-	return audit.SourceAPI
-}
+// nightlyStopPath is the route only the nightly CronJob calls.
+const nightlyStopPath = "/api/v1/nightly-stop"
 
 // recordDenied emits a workload-less denied event for a request refused before reaching a handler.
 // Read-only GET requests are not audited: the events describe workload operations.
@@ -78,8 +82,11 @@ func recordDenied(rec audit.Recorder, r *http.Request) {
 		return
 	}
 	event, source := audit.WorkloadStart, audit.SourceAPI
-	if strings.HasSuffix(r.URL.Path, "/stop-all") {
-		event, source = audit.WorkloadStopAll, sourceOf(r)
+	switch r.URL.Path {
+	case "/api/v1/stop-all":
+		event = audit.WorkloadStopAll
+	case nightlyStopPath:
+		event, source = audit.WorkloadStopAll, audit.SourceNightlyStop
 	}
 	rec.Record(r.Context(), audit.Record{
 		Event: event, Outcome: audit.Denied, Source: source,

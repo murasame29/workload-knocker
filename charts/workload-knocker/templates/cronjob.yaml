@@ -38,13 +38,13 @@ spec:
               securityContext:
                 {{- toYaml $n.securityContext | nindent 16 }}
               env:
-                - name: API_TOKEN
+                - name: NIGHTLY_STOP_TOKEN
                   valueFrom:
                     secretKeyRef:
-                      name: {{ .Values.api.tokenSecret.name | quote }}
-                      key: {{ .Values.api.tokenSecret.key | quote }}
+                      name: {{ $n.tokenSecret.name | quote }}
+                      key: {{ $n.tokenSecret.key | quote }}
                 - name: STOP_ALL_URL
-                  value: {{ printf "http://%s.%s.svc:%v/api/v1/stop-all%s" (include "workload-knocker.fullname" .) .Release.Namespace .Values.service.port (ternary "?skip=reserved" "" $n.skipReserved) | quote }}
+                  value: {{ printf "http://%s.%s.svc:%v/api/v1/nightly-stop%s" (include "workload-knocker.fullname" .) .Release.Namespace .Values.service.port (ternary "?skip=reserved" "" $n.skipReserved) | quote }}
               command:
                 - sh
                 - -c
@@ -53,8 +53,7 @@ spec:
                   --max-time {{ $n.requestTimeoutSeconds }}
                   --retry {{ $n.curlRetries }} --retry-connrefused --retry-all-errors
                   --request POST
-                  --header "Authorization: Bearer ${API_TOKEN}"
-                  --header "X-Workload-Knocker-Source: nightly-stop"
+                  --header "Authorization: Bearer ${NIGHTLY_STOP_TOKEN}"
                   "${STOP_ALL_URL}"
               resources:
                 {{- toYaml $n.resources | nindent 16 }}
