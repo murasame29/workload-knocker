@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/murasame29/workload-knocker/compare/v0.2.4...v0.3.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* address security findings (API limits, nightly stop auth, scaler, reservations, CI pinning) ([#101](https://github.com/murasame29/workload-knocker/issues/101))
+
+### Bug Fixes
+
+* address security findings (API limits, nightly stop auth, scaler, reservations, CI pinning) ([#101](https://github.com/murasame29/workload-knocker/issues/101)) ([305d512](https://github.com/murasame29/workload-knocker/commit/305d512a116752ccf5fbe6601a60e8996ea62a63))
+
 ## [0.2.4](https://github.com/murasame29/workload-knocker/compare/v0.2.3...v0.2.4) (2026-11-26)
 
 
